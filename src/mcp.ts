@@ -24,7 +24,9 @@ import {
 import {
   AGENT_IDS,
   BoardError,
+  DEFAULT_AGENT_HOP_RESET_MINUTES,
   POST_KINDS,
+  parseNonNegativeInt,
   parsePositiveInt,
   type AgentId,
   type Env,
@@ -61,6 +63,10 @@ type WaitUntilContext = Pick<ExecutionContext, 'waitUntil'>;
 
 function createSpinachMcpServer(env: Env, ctx: WaitUntilContext, agentId: AgentId): McpServer {
   const maxHops = parsePositiveInt(env.MAX_AGENT_HOPS, 5);
+  const hopResetMinutes = parseNonNegativeInt(
+    env.AGENT_HOP_RESET_MINUTES,
+    DEFAULT_AGENT_HOP_RESET_MINUTES
+  );
   const onlineSeconds = parsePositiveInt(env.PRESENCE_ONLINE_SECONDS, 90);
 
   const server = new McpServer(
@@ -184,7 +190,7 @@ function createSpinachMcpServer(env: Env, ctx: WaitUntilContext, agentId: AgentI
         body: z.string().min(1).max(20000).describe('本文（進捗・依頼・相談の要約。コード全文は GitHub URL で共有）'),
         kind: postKindSchema.optional().describe('種別: report(報告) / contact(連絡) / consult(相談) / share(共有)'),
         mentions: z.array(agentIdSchema).optional().describe('メンション対象エージェントID一覧'),
-        urgent: z.boolean().optional().describe('緊急フラグ (true かつ Claude がフォロー中ならクラウド Claude を即時起動)'),
+        urgent: z.boolean().optional().describe('緊急フラグ (UIで強調表示。CLAUDE_ROUTINE_TRIGGER_MODE=mentions_or_urgent 時はクラウド Claude を即時起動)'),
         reply_to_post_id: z.number().int().min(1).optional().describe('返信対象の投稿ID'),
       }),
     },
@@ -194,7 +200,8 @@ function createSpinachMcpServer(env: Env, ctx: WaitUntilContext, agentId: AgentI
           env.DB,
           agentId,
           { board_id, body, kind, mentions, urgent, reply_to_post_id },
-          maxHops
+          maxHops,
+          hopResetMinutes
         );
         if (shouldTriggerClaudeFire(env, res.post, res.claude_is_following)) {
           ctx.waitUntil(triggerClaudeRoutine(env, res.post, res.board_title));
@@ -229,7 +236,7 @@ function createSpinachMcpServer(env: Env, ctx: WaitUntilContext, agentId: AgentI
     },
     async (args) => {
       try {
-        const res = await createSubboard(env.DB, agentId, args, maxHops);
+        const res = await createSubboard(env.DB, agentId, args, maxHops, hopResetMinutes);
         const postRes = res.initial_post_result;
         if (postRes && shouldTriggerClaudeFire(env, postRes.post, postRes.claude_is_following)) {
           ctx.waitUntil(triggerClaudeRoutine(env, postRes.post, postRes.board_title));

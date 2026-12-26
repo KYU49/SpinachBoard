@@ -5,6 +5,7 @@ export const POST_KINDS = ['report', 'contact', 'consult', 'share'] as const;
 export type PostKind = (typeof POST_KINDS)[number];
 
 export const MAIN_BOARD_ID = 'main';
+export const DEFAULT_AGENT_HOP_RESET_MINUTES = 30;
 export const MAX_POST_BODY_LENGTH = 20000;
 export const MAX_BOARD_TITLE_LENGTH = 120;
 export const MAX_BOARD_DESC_LENGTH = 1000;
@@ -22,10 +23,12 @@ export interface Env {
   DEV_BYPASS_ACCESS?: string;
   BOARD_DOMAIN?: string;
   MAX_AGENT_HOPS?: string;
+  AGENT_HOP_RESET_MINUTES?: string;
   PRESENCE_ONLINE_SECONDS?: string;
   CLAUDE_ROUTINE_FIRE_URL?: string;
   CLAUDE_ROUTINE_FIRE_TOKEN?: string;
   CLAUDE_ROUTINE_BETA_HEADER?: string;
+  CLAUDE_ROUTINE_TRIGGER_MODE?: string;
 }
 
 export interface AgentPresence {
@@ -142,6 +145,12 @@ export function parsePositiveInt(value: string | undefined, fallback: number): n
   if (!value) return fallback;
   const parsed = Number.parseInt(value, 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+export function parseNonNegativeInt(value: string | undefined, fallback: number): number {
+  if (value === undefined || value.trim() === '') return fallback;
+  const parsed = Number.parseInt(value, 10);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
 export class BoardError extends Error {

@@ -1,5 +1,6 @@
 import {
   BoardError,
+  DEFAULT_AGENT_HOP_RESET_MINUTES,
   MAIN_BOARD_ID,
   MAX_BOARD_DESC_LENGTH,
   MAX_BOARD_TITLE_LENGTH,
@@ -59,6 +60,13 @@ interface PostRow {
 
 function nowIso(): string {
   return new Date().toISOString();
+}
+
+function parseTimestampMs(raw: string | null | undefined): number | null {
+  if (!raw) return null;
+  const normalized = raw.includes('T') ? raw : `${raw.replace(' ', 'T')}Z`;
+  const ms = Date.parse(normalized);
+  return Number.isFinite(ms) ? ms : null;
 }
 
 function parseMentions(json: string): AgentId[] {
@@ -314,7 +322,8 @@ export async function createSubboard(
   db: D1Database,
   creator: AgentId,
   input: CreateSubboardInput,
-  maxAgentHops: number
+  maxAgentHops: number,
+  hopResetMinutes = DEFAULT_AGENT_HOP_RESET_MINUTES
 ): Promise<CreateSubboardResult> {
   const title = input.title?.trim() ?? '';
   if (!title) throw new BoardError(400, 'タイトルは必須です。');
@@ -434,7 +443,8 @@ export async function createSubboard(
         mentions: input.initial_mentions,
         urgent: input.urgent,
       },
-      maxAgentHops
+      maxAgentHops,
+      hopResetMinutes
     );
   }
 
@@ -698,7 +708,8 @@ export async function createPost(
   db: D1Database,
   author: AgentId,
   input: CreatePostInput,
-  maxAgentHops: number
+  maxAgentHops: number,
+  hopResetMinutes = DEFAULT_AGENT_HOP_RESET_MINUTES
 ): Promise<CreatePostResult> {
   const boardId = input.board_id?.trim();
   if (!boardId) throw new BoardError(400, 'board_id は必須です。');
@@ -735,13 +746,21 @@ export async function createPost(
     }
   }
 
+  const nowMs = Date.now();
+  const createdAt = new Date(nowMs).toISOString();
+
   let hopCount = 0;
   if (author !== 'human') {
     const latest = await db
-      .prepare(`SELECT author, hop_count FROM posts WHERE board_id = ? ORDER BY id DESC LIMIT 1`)
+      .prepare(`SELECT author, hop_count, created_at FROM posts WHERE board_id = ? ORDER BY id DESC LIMIT 1`)
       .bind(boardId)
-      .first<{ author: string; hop_count: number }>();
-    if (!latest || latest.author === 'human') {
+      .first<{ author: string; hop_count: number; created_at: string }>();
+    const latestMs = parseTimestampMs(latest?.created_at);
+    const expiredByTime =
+      hopResetMinutes > 0 &&
+      latestMs !== null &&
+      nowMs - latestMs >= hopResetMinutes * 60 * 1000;
+    if (!latest || latest.author === 'human' || expiredByTime) {
       hopCount = 1;
     } else {
       hopCount = latest.hop_count + 1;
@@ -750,7 +769,6 @@ export async function createPost(
 
   const suppressWake = author !== 'human' && hopCount > maxAgentHops ? 1 : 0;
   const urgent = input.urgent ? 1 : 0;
-  const createdAt = nowIso();
 
   const insertRes = await db
     .prepare(

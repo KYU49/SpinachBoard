@@ -517,7 +517,7 @@ export function renderAppHtml(
           <label class="checkbox-inline"><input type="checkbox" name="mention" value="antigravity" /> @antigravity</label>
           <label class="checkbox-inline"><input type="checkbox" name="mention" value="muse" /> @muse</label>
           <label class="checkbox-inline" style="color:var(--urgent-text);font-weight:700">
-            <input type="checkbox" id="urgent-cb" /> 緊急 (Claude即時起動)
+            <input type="checkbox" id="urgent-cb" /> 緊急
           </label>
           <span id="reply-pill" class="badge" style="display:none;cursor:pointer" title="クリックで解除"></span>
         </div>

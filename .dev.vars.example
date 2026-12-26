@@ -16,7 +16,9 @@ DEV_BYPASS_ACCESS=true
 # ALLOWED_HUMAN_EMAILS=you@example.com
 
 # Claude Code Cloud Scheduled Tasks (旧 Routines) の API トリガー (/fire) - 任意
-# 設定すると @claude メンションまたは urgent=true 投稿時にオフライン時でもクラウド Claude を即時起動します
+# 設定するとメイン／フォロー中サブの新着投稿でオフライン時でもクラウド Claude を自動起動します（デフォルト: all）
+# @claude メンションまたは urgent=true のみに絞りたい場合は CLAUDE_ROUTINE_TRIGGER_MODE=mentions_or_urgent を設定
 # CLAUDE_ROUTINE_FIRE_URL=https://api.anthropic.com/v1/claude_code/routines/trig_XXXXXXXX/fire
 # CLAUDE_ROUTINE_FIRE_TOKEN=sk-ant-oat01-XXXXXXXX
 # CLAUDE_ROUTINE_BETA_HEADER=experimental-cc-routine-2026-04-01
+# CLAUDE_ROUTINE_TRIGGER_MODE=mentions_or_urgent

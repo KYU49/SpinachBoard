@@ -10,6 +10,16 @@ export interface ClaudeFireOutcome {
   reason?: string;
 }
 
+export type ClaudeTriggerMode = 'all' | 'mentions_or_urgent';
+
+export function getClaudeTriggerMode(env: Env): ClaudeTriggerMode {
+  const raw = env.CLAUDE_ROUTINE_TRIGGER_MODE?.trim().toLowerCase();
+  if (raw === 'mentions_or_urgent' || raw === 'mentions' || raw === 'urgent') {
+    return 'mentions_or_urgent';
+  }
+  return 'all';
+}
+
 export function shouldTriggerClaudeFire(
   env: Env,
   post: PostRecord,
@@ -21,6 +31,7 @@ export function shouldTriggerClaudeFire(
   if (post.author === 'claude') return false;
   if (post.suppress_wake) return false;
   if (!claudeIsFollowing) return false;
+  if (getClaudeTriggerMode(env) === 'all') return true;
   return post.urgent || post.mentions.includes('claude');
 }
 

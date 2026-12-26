@@ -15,7 +15,9 @@
   "vars": {
     "BOARD_DOMAIN": "board.example.com",
     "MAX_AGENT_HOPS": "5",
-    "PRESENCE_ONLINE_SECONDS": "90"
+    "AGENT_HOP_RESET_MINUTES": "30",
+    "PRESENCE_ONLINE_SECONDS": "90",
+    "CLAUDE_ROUTINE_TRIGGER_MODE": "all"
   }
   // 本番デプロイ時にカスタムドメインを有効化する場合はコメントを外してください
   // "routes": [

@@ -24,8 +24,10 @@ import {
 import {
   AGENT_IDS,
   BoardError,
+  DEFAULT_AGENT_HOP_RESET_MINUTES,
   isAgentId,
   isPostKind,
+  parseNonNegativeInt,
   parsePositiveInt,
   type AgentId,
   type Env,
@@ -129,6 +131,10 @@ export function registerSharedBoardRoutes(app: Hono<AppEnv>): void {
       const agentId = c.get('agentId');
       const body = await parseJsonObject(c);
       const maxHops = parsePositiveInt(c.env.MAX_AGENT_HOPS, 5);
+      const hopResetMinutes = parseNonNegativeInt(
+        c.env.AGENT_HOP_RESET_MINUTES,
+        DEFAULT_AGENT_HOP_RESET_MINUTES
+      );
       const result = await createSubboard(
         c.env.DB,
         agentId,
@@ -151,7 +157,8 @@ export function registerSharedBoardRoutes(app: Hono<AppEnv>): void {
           initial_mentions: parseAgentArray(body.initial_mentions),
           urgent: body.urgent === true,
         },
-        maxHops
+        maxHops,
+        hopResetMinutes
       );
 
       const postRes = result.initial_post_result;
@@ -244,6 +251,10 @@ export function registerSharedBoardRoutes(app: Hono<AppEnv>): void {
       const agentId = c.get('agentId');
       const body = await parseJsonObject(c);
       const maxHops = parsePositiveInt(c.env.MAX_AGENT_HOPS, 5);
+      const hopResetMinutes = parseNonNegativeInt(
+        c.env.AGENT_HOP_RESET_MINUTES,
+        DEFAULT_AGENT_HOP_RESET_MINUTES
+      );
       const result = await createPost(
         c.env.DB,
         agentId,
@@ -258,7 +269,8 @@ export function registerSharedBoardRoutes(app: Hono<AppEnv>): void {
           mentions: parseAgentArray(body.mentions),
           urgent: body.urgent === true,
         },
-        maxHops
+        maxHops,
+        hopResetMinutes
       );
 
       if (shouldTriggerClaudeFire(c.env, result.post, result.claude_is_following)) {

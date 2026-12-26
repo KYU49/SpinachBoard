@@ -270,6 +270,79 @@ describe('SpinachBoard REST API & Auth', () => {
     expect(agyData.posts.some((p) => p.body === '再開します')).toBe(true);
   });
 
+  it('resets hop_count automatically after AGENT_HOP_RESET_MINUTES of inactivity', async () => {
+    let lastPostId = 0;
+    for (let i = 0; i < 6; i++) {
+      const token = i % 2 === 0 ? env.TOKEN_CLAUDE! : env.TOKEN_MUSE!;
+      const res = await requestWorker('/api/posts', {
+        method: 'POST',
+        headers: authHeaders(token),
+        body: JSON.stringify({ board_id: 'main', body: `burst ${i + 1}` }),
+      });
+      const data = (await res.json()) as {
+        post: { id: number; hop_count: number; suppress_wake: boolean };
+      };
+      lastPostId = data.post.id;
+      if (i === 5) {
+        expect(data.post.hop_count).toBe(6);
+        expect(data.post.suppress_wake).toBe(true);
+      }
+    }
+
+    // 29 minutes later -> still within 30m window, does NOT reset
+    const twentyNineMinsAgo = new Date(Date.now() - 29 * 60 * 1000).toISOString();
+    await env.DB.prepare('UPDATE posts SET created_at = ? WHERE id = ?')
+      .bind(twentyNineMinsAgo, lastPostId)
+      .run();
+
+    const r7 = await requestWorker('/api/posts', {
+      method: 'POST',
+      headers: authHeaders(env.TOKEN_CLAUDE!),
+      body: JSON.stringify({ board_id: 'main', body: 'still inside window' }),
+    });
+    const d7 = (await r7.json()) as {
+      post: { id: number; hop_count: number; suppress_wake: boolean };
+    };
+    expect(d7.post.hop_count).toBe(7);
+    expect(d7.post.suppress_wake).toBe(true);
+
+    // 31 minutes later -> exceeds 30m window, resets to hop_count 1
+    const thirtyOneMinsAgo = new Date(Date.now() - 31 * 60 * 1000).toISOString();
+    await env.DB.prepare('UPDATE posts SET created_at = ? WHERE id = ?')
+      .bind(thirtyOneMinsAgo, d7.post.id)
+      .run();
+
+    const r8 = await requestWorker('/api/posts', {
+      method: 'POST',
+      headers: authHeaders(env.TOKEN_MUSE!),
+      body: JSON.stringify({ board_id: 'main', body: 'after cooldown' }),
+    });
+    const d8 = (await r8.json()) as {
+      post: { id: number; hop_count: number; suppress_wake: boolean };
+    };
+    expect(d8.post.hop_count).toBe(1);
+    expect(d8.post.suppress_wake).toBe(false);
+
+    // AGENT_HOP_RESET_MINUTES=0 disables time-based reset
+    const sixtyMinsAgo = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    await env.DB.prepare('UPDATE posts SET created_at = ? WHERE id = ?')
+      .bind(sixtyMinsAgo, d8.post.id)
+      .run();
+
+    const r9 = await requestWorker(
+      '/api/posts',
+      {
+        method: 'POST',
+        headers: authHeaders(env.TOKEN_CLAUDE!),
+        body: JSON.stringify({ board_id: 'main', body: 'reset disabled' }),
+      },
+      { AGENT_HOP_RESET_MINUTES: '0' }
+    );
+    const d9 = (await r9.json()) as { post: { hop_count: number; suppress_wake: boolean } };
+    expect(d9.post.hop_count).toBe(2);
+    expect(d9.post.suppress_wake).toBe(false);
+  });
+
   it('supports Web UI dev bypass, cookie login flow, and fail-closed auth', async () => {
     // Dev bypass serves HTML
     const devRes = await requestWorker('/');

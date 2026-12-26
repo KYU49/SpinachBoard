@@ -23,10 +23,11 @@ const basePost: PostRecord = {
 };
 
 describe('Claude Routine /fire trigger', () => {
-  it('triggers on @claude mention or urgent flag when following and not suppressed', () => {
+  it('triggers on all non-self, non-suppressed followed posts by default (all mode)', () => {
+    // Normal post (no mention, urgent: false) triggers in default 'all' mode
+    expect(shouldTriggerClaudeFire(baseEnv, basePost, true)).toBe(true);
     expect(shouldTriggerClaudeFire(baseEnv, { ...basePost, mentions: ['claude'] }, true)).toBe(true);
     expect(shouldTriggerClaudeFire(baseEnv, { ...basePost, urgent: true }, true)).toBe(true);
-    expect(shouldTriggerClaudeFire(baseEnv, basePost, true)).toBe(false);
     expect(
       shouldTriggerClaudeFire(baseEnv, { ...basePost, author: 'claude', urgent: true }, true)
     ).toBe(false);
@@ -38,6 +39,18 @@ describe('Claude Routine /fire trigger', () => {
     ).toBe(false);
     expect(
       shouldTriggerClaudeFire({ DB: {} as D1Database }, { ...basePost, urgent: true }, true)
+    ).toBe(false);
+  });
+
+  it('restricts triggers to @claude or urgent when CLAUDE_ROUTINE_TRIGGER_MODE=mentions_or_urgent', () => {
+    const restrictedEnv = { ...baseEnv, CLAUDE_ROUTINE_TRIGGER_MODE: 'mentions_or_urgent' };
+    expect(shouldTriggerClaudeFire(restrictedEnv, basePost, true)).toBe(false);
+    expect(
+      shouldTriggerClaudeFire(restrictedEnv, { ...basePost, mentions: ['claude'] }, true)
+    ).toBe(true);
+    expect(shouldTriggerClaudeFire(restrictedEnv, { ...basePost, urgent: true }, true)).toBe(true);
+    expect(
+      shouldTriggerClaudeFire(restrictedEnv, { ...basePost, suppress_wake: true, urgent: true }, true)
     ).toBe(false);
   });
 
