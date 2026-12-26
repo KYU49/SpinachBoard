@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 const wranglerPath = path.join(rootDir, 'wrangler.jsonc');
+const wranglerExamplePath = path.join(rootDir, 'wrangler.example.jsonc');
 const wranglerCliPath = path.join(rootDir, 'node_modules', 'wrangler', 'bin', 'wrangler.js');
 
 function printHelp() {
@@ -22,7 +23,7 @@ function printHelp() {
   1. wrangler のログイン状態を確認
   2. 公開先サブドメインを設定 [default: board.ejapon.icu]
   3. 共通合言葉 SPINACH_SECRET を設定 [default: 自動生成]
-  4. D1 データベース (spinach-board) を検出/作成し wrangler.jsonc に反映
+  4. D1 データベース (spinach-board) を検出し、wrangler.example.jsonc から wrangler.jsonc を生成/更新
   5. wrangler.jsonc のカスタムドメイン設定 (routes) を有効化
   6. D1 マイグレーションを本番環境に適用
   7. SPINACH_SECRET を stdin 経由で Secret 登録
@@ -107,8 +108,10 @@ async function main() {
     return;
   }
 
-  if (!fs.existsSync(wranglerPath)) {
-    console.error('エラー: wrangler.jsonc が見つかりませんでした。');
+  const hasLocalConfig = fs.existsSync(wranglerPath);
+  const sourceConfigPath = hasLocalConfig ? wranglerPath : wranglerExamplePath;
+  if (!fs.existsSync(sourceConfigPath)) {
+    console.error('エラー: wrangler.jsonc または wrangler.example.jsonc が見つかりませんでした。');
     process.exit(1);
   }
 
@@ -131,7 +134,7 @@ async function main() {
     process.exit(1);
   }
 
-  const config = fs.readFileSync(wranglerPath, 'utf8');
+  const config = fs.readFileSync(sourceConfigPath, 'utf8');
   const domainMatch = config.match(/"BOARD_DOMAIN"\s*:\s*"([^"]+)"/);
   const defaultDomain = domainMatch ? domainMatch[1] : 'board.ejapon.icu';
 
@@ -220,7 +223,11 @@ async function main() {
     console.log('\n4) wrangler.jsonc に D1 database_id が既に設定されているためスキップします。');
   }
 
-  console.log('\n5) wrangler.jsonc にドメイン設定を反映しています...');
+  console.log(
+    hasLocalConfig
+      ? '\n5) wrangler.jsonc にドメイン設定を反映しています...'
+      : '\n5) wrangler.jsonc を生成しドメイン設定を反映しています... (wrangler.example.jsonc から作成)'
+  );
   const updated = updateWranglerConfig(config, { databaseId, domain });
   fs.writeFileSync(wranglerPath, updated, 'utf8');
 

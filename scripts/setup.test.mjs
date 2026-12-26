@@ -8,7 +8,7 @@ import { isWranglerAuthenticated, normalizeDomainInput, updateWranglerConfig } f
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
-const wranglerTemplate = fs.readFileSync(path.join(rootDir, 'wrangler.jsonc'), 'utf8').replace(/\r\n/g, '\n');
+const wranglerTemplate = fs.readFileSync(path.join(rootDir, 'wrangler.example.jsonc'), 'utf8').replace(/\r\n/g, '\n');
 
 function parseJsonc(text) {
   return JSON.parse(text.replace(/^\s*\/\/.*$/gm, ''));

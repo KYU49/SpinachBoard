@@ -1,9 +1,13 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import { cloudflareTest, readD1Migrations } from '@cloudflare/vitest-plugin';
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
+const wranglerConfigPath = fs.existsSync(path.join(dirname, 'wrangler.jsonc'))
+  ? './wrangler.jsonc'
+  : './wrangler.example.jsonc';
 
 export default defineConfig(async () => {
   const migrations = await readD1Migrations(path.join(dirname, 'migrations'));
@@ -13,7 +17,7 @@ export default defineConfig(async () => {
     },
     plugins: [
       cloudflareTest({
-        wrangler: { configPath: './wrangler.jsonc' },
+        wrangler: { configPath: wranglerConfigPath },
         miniflare: {
           bindings: {
             TEST_MIGRATIONS: migrations,

@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -213,9 +214,10 @@ def invoke_agentapi(
     agentapi_bin: str = "agentapi",
     runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
 ) -> tuple[bool, str | None]:
+    resolved_bin = shutil.which(agentapi_bin) or agentapi_bin
     if reuse_conversation and conversation_id:
         res = runner(
-            [agentapi_bin, "send-message", conversation_id, prompt],
+            [resolved_bin, "send-message", conversation_id, prompt],
             capture_output=True,
             text=True,
             check=False,
@@ -227,7 +229,7 @@ def invoke_agentapi(
         )
 
     res = runner(
-        [agentapi_bin, "new-conversation", prompt],
+        [resolved_bin, "new-conversation", prompt],
         capture_output=True,
         text=True,
         check=False,
