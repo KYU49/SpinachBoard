@@ -345,7 +345,7 @@ describe('SpinachBoard REST API & Auth', () => {
       ...env,
       CF_ACCESS_TEAM_DOMAIN: 'example.cloudflareaccess.com',
       CF_ACCESS_AUD: 'aud-spinach-123',
-      ALLOWED_HUMAN_EMAILS: 'owner@ejapon.icu',
+      ALLOWED_HUMAN_EMAILS: 'owner@example.com',
     };
     const fakeFetcher = async () => [publicJwk];
     const futureExp = Math.floor(Date.now() / 1000) + 600;
@@ -355,27 +355,27 @@ describe('SpinachBoard REST API & Auth', () => {
         aud: ['aud-spinach-123'],
         iss: 'https://example.cloudflareaccess.com',
         exp: futureExp,
-        email: 'owner@ejapon.icu',
+        email: 'owner@example.com',
       },
       keyPair.privateKey
     );
     expect(await verifyCloudflareAccessJwt(validJwt, accessEnv, fakeFetcher)).toEqual({
       ok: true,
-      email: 'owner@ejapon.icu',
+      email: 'owner@example.com',
     });
 
     const expiredJwt = await signTestJwt(
       {
         aud: ['aud-spinach-123'],
         exp: Math.floor(Date.now() / 1000) - 60,
-        email: 'owner@ejapon.icu',
+        email: 'owner@example.com',
       },
       keyPair.privateKey
     );
     expect((await verifyCloudflareAccessJwt(expiredJwt, accessEnv, fakeFetcher)).ok).toBe(false);
 
     const wrongAudJwt = await signTestJwt(
-      { aud: ['other-aud'], exp: futureExp, email: 'owner@ejapon.icu' },
+      { aud: ['other-aud'], exp: futureExp, email: 'owner@example.com' },
       keyPair.privateKey
     );
     const wrongAudRes = await verifyCloudflareAccessJwt(wrongAudJwt, accessEnv, fakeFetcher);

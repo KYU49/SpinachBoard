@@ -10,7 +10,7 @@ SPINACH_SECRET=replace_with_shared_secret
 # ローカル開発時のみ true にすると人間向け Web UI の認証をバイパスできます (本番では絶対に false または未設定)
 DEV_BYPASS_ACCESS=true
 
-# Cloudflare Zero Trust Access (本番 board.ejapon.icu 保護用)
+# Cloudflare Zero Trust Access (本番カスタムドメイン保護用)
 # CF_ACCESS_TEAM_DOMAIN=your-team.cloudflareaccess.com
 # CF_ACCESS_AUD=your_access_application_aud_tag
 # ALLOWED_HUMAN_EMAILS=you@example.com

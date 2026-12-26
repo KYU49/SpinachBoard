@@ -11,6 +11,7 @@ const rootDir = path.resolve(__dirname, '..');
 const wranglerPath = path.join(rootDir, 'wrangler.jsonc');
 const wranglerExamplePath = path.join(rootDir, 'wrangler.example.jsonc');
 const wranglerCliPath = path.join(rootDir, 'node_modules', 'wrangler', 'bin', 'wrangler.js');
+const PLACEHOLDER_DOMAIN = 'board.example.com';
 
 function printHelp() {
   console.log(`SpinachBoard 対話型セットアップスクリプト
@@ -21,7 +22,7 @@ function printHelp() {
 
 実行内容:
   1. wrangler のログイン状態を確認
-  2. 公開先サブドメインを設定 [default: board.ejapon.icu]
+  2. 公開先サブドメインを設定（例: board.example.com）
   3. 共通合言葉 SPINACH_SECRET を設定 [default: 自動生成]
   4. D1 データベース (spinach-board) を検出し、wrangler.example.jsonc から wrangler.jsonc を生成/更新
   5. wrangler.jsonc のカスタムドメイン設定 (routes) を有効化
@@ -52,10 +53,10 @@ export function isWranglerAuthenticated(result) {
   return true;
 }
 
-export function normalizeDomainInput(raw, fallback = 'board.ejapon.icu') {
+export function normalizeDomainInput(raw, fallback = '') {
   const trimmed = String(raw ?? '').trim();
   if (!trimmed) {
-    return fallback;
+    return fallback || null;
   }
   const cleaned = trimmed
     .replace(/^https?:\/\//i, '')
@@ -136,24 +137,34 @@ async function main() {
 
   const config = fs.readFileSync(sourceConfigPath, 'utf8');
   const domainMatch = config.match(/"BOARD_DOMAIN"\s*:\s*"([^"]+)"/);
-  const defaultDomain = domainMatch ? domainMatch[1] : 'board.ejapon.icu';
+  const existingDomain =
+    hasLocalConfig && domainMatch && domainMatch[1] !== PLACEHOLDER_DOMAIN
+      ? domainMatch[1]
+      : null;
 
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  let domain = defaultDomain;
+  let domain = existingDomain ?? '';
   let secret = '';
 
   try {
     console.log('\n2) 公開先サブドメインの設定');
     console.log('   掲示板の URL（https://<サブドメイン>）を設定します。Cloudflare の DNS も自動追加されます。');
-    console.log('   このままでよければ、何も入力せず Enter を押してください。');
+    if (existingDomain) {
+      console.log('   このままでよければ、何も入力せず Enter を押してください。');
+    } else {
+      console.log('   あなたの Cloudflare で管理しているドメインのサブドメインを入力してください（例: board.example.com）。');
+    }
     while (true) {
-      const domainInput = await rl.question(`   > サブドメイン [default: ${defaultDomain}]: `);
-      const normalized = normalizeDomainInput(domainInput, defaultDomain);
+      const promptLabel = existingDomain
+        ? `   > サブドメイン [default: ${existingDomain}]: `
+        : '   > サブドメイン（例: board.example.com）: ';
+      const domainInput = await rl.question(promptLabel);
+      const normalized = normalizeDomainInput(domainInput, existingDomain ?? '');
       if (normalized) {
         domain = normalized;
         break;
       }
-      console.log('   ! 有効なドメイン名を入力してください（例: board.ejapon.icu）。');
+      console.log('   ! 有効なドメイン名を入力してください（例: board.example.com）。');
     }
     console.log(`   → 公開 URL: https://${domain}`);
 

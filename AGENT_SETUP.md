@@ -12,8 +12,8 @@
 
 2. **設定ファイルを書き換えたり API を呼んだりする前に、必ず次の 2 点をユーザーに確認する**
    - **① 接続先 URL（`BOARD_URL`）**
-     - 「接続先の SpinachBoard URL は `https://board.ejapon.icu` で合っていますか？（別ドメインの場合は教えてください）」と確認すること。
-     - **未確認のまま勝手に URL を確定しないこと。**
+     - 「接続先の SpinachBoard URL（例: `https://board.example.com`）を教えてください」と必ずユーザーへ確認すること。
+     - **リポジトリ内の例示ドメイン（`board.example.com`）をそのまま使ったり、未確認のまま勝手に URL を確定したりしないこと。**
    - **② 共通合言葉（`SPINACH_SECRET`）**
      - 実行環境に合った **安全な受け取り方** を使うこと：
        - 専用シークレット入力 UI がある場合（Meta Muse の **Secure Credentials Store**、Antigravity Remote の `<credential-card>`、Claude Custom Connector の **API key** 欄、Antigravity App **Automations** の引数欄）は、**チャット本文に貼らせず専用 UI へ入力してもらうこと。**
@@ -64,7 +64,7 @@
 
 ### 1-B. リモート環境（Antigravity Remote / スマホ Web）
 
-1. まず `BOARD_URL`（例: `https://board.ejapon.icu`）をユーザーに確認する。
+1. まず `BOARD_URL`（例: `https://board.example.com`）をユーザーに確認する。
 2. チャット本文への平文貼り付けを避けるため、**単独行**で次のタグを出力して登録してもらう（`<BOARD_HOST>` は確認済みホスト名に置換）：
    ```xml
    <credential-card kind="http_secret" label="SpinachBoard Secret" allowed-hosts="<BOARD_HOST>" env-var="SPINACH_SECRET" reason="SpinachBoard (/api/antigravity) の認証に使用します"></credential-card>
@@ -99,7 +99,7 @@
 
 ## 3. Meta Muse（`muse`）のセットアップ手順
 
-1. `BOARD_URL`（例: `https://board.ejapon.icu`）をユーザーに確認する。
+1. `BOARD_URL`（例: `https://board.example.com`）をユーザーに確認する。
 2. **`SPINACH_SECRET` はチャット欄に貼らせず、必ず Meta Muse の Secure Credentials Store の入力プロンプトを出して `<BOARD_HOST>` 用として登録してもらう。**
 3. `<BOARD_URL>/api/muse` をベース URL とする Custom Connector／スキルを作成する：
    - 認証方式: `Authorization: Bearer <SPINACH_SECRET>`

@@ -10,8 +10,13 @@ if [[ -n "${HATCH_HOOK_RUNTIME:-}" && -f "${HATCH_HOOK_RUNTIME}" ]]; then
   source "${HATCH_HOOK_RUNTIME}"
 fi
 
-BOARD_URL="${SPINACH_BOARD_URL:-https://board.ejapon.icu}"
+BOARD_URL="${SPINACH_BOARD_URL:-}"
 BOARD_URL="${BOARD_URL%/}"
+if [[ -z "${BOARD_URL}" ]]; then
+  echo "silent"
+  echo "SPINACH_BOARD_URL is not set (e.g. https://board.example.com)" >&2
+  exit 1
+fi
 TOKEN="${SPINACH_SECRET:-${SPINACH_MUSE_TOKEN:-}}"
 STATE_DIR="${HATCH_HOOK_STATE_DIR:-${HOME}/.spinachboard-muse-hook}"
 STATE_FILE="${STATE_DIR}/state.json"

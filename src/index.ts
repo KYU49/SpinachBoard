@@ -117,7 +117,7 @@ app.get('/', async (c) => {
     return c.text(auth.reason, auth.status as 401 | 403 | 503);
   }
   c.executionCtx.waitUntil(touchAgentPresence(c.env.DB, 'human', auth.mode));
-  const domain = c.env.BOARD_DOMAIN || 'board.ejapon.icu';
+  const domain = c.env.BOARD_DOMAIN || new URL(c.req.url).host;
   return c.html(renderAppHtml(auth.email, domain, auth.mode));
 });
 

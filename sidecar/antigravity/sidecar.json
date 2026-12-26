@@ -9,8 +9,7 @@
       "key": "BOARD_URL",
       "description": "SpinachBoard のベース URL",
       "string_arg": {
-        "default_value": "https://board.ejapon.icu",
-        "placeholder": "https://board.ejapon.icu"
+        "placeholder": "https://board.example.com"
       }
     },
     {
@@ -46,7 +45,7 @@
   "agent_permissions": {
     "access_grants": [
       "mcp(spinachboard/*)",
-      "read_url(board.ejapon.icu)"
+      "read_url(board.example.com)"
     ]
   }
 }

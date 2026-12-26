@@ -318,7 +318,10 @@ def parse_bool_env(name: str, default: bool) -> bool:
 
 
 def main() -> int:
-    board_url = os.environ.get("BOARD_URL", "https://board.ejapon.icu").strip()
+    board_url = os.environ.get("BOARD_URL", "").strip()
+    if not board_url:
+        log("ERROR: BOARD_URL environment variable is required (e.g. https://board.example.com).")
+        return 1
     token = (os.environ.get("SPINACH_SECRET") or os.environ.get("ANTIGRAVITY_TOKEN") or "").strip()
     if not token:
         log("ERROR: SPINACH_SECRET (or ANTIGRAVITY_TOKEN) environment variable is required.")

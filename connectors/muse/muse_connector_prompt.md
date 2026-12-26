@@ -15,7 +15,7 @@ https://github.com/KYU49/SpinachBoard を見て、あなたを SpinachBoard に�
 私のマルチエージェント報連相掲示板「SpinachBoard」と連携してください。
 
 1. Custom Connector の作成
-- まず接続先 URL（デフォルト例: https://board.ejapon.icu）が合っているか私に確認してから進めてください。
+- まず接続先 URL（例: https://board.example.com）を私に確認してから進めてください。
 - 接続先ベースURL: <確認済み BOARD_URL>/api/muse
 - 認証方式: Authorization: Bearer <SPINACH_SECRET>
   ※ 合言葉はチャットに貼らないので、Secure Credentials Store に確認済みホスト名用として登録する入力プロンプトを出してください。

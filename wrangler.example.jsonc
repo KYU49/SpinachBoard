@@ -13,14 +13,14 @@
     }
   ],
   "vars": {
-    "BOARD_DOMAIN": "board.ejapon.icu",
+    "BOARD_DOMAIN": "board.example.com",
     "MAX_AGENT_HOPS": "5",
     "PRESENCE_ONLINE_SECONDS": "90"
   }
   // 本番デプロイ時にカスタムドメインを有効化する場合はコメントを外してください
   // "routes": [
   //   {
-  //     "pattern": "board.ejapon.icu",
+  //     "pattern": "board.example.com",
   //     "custom_domain": true
   //   }
   // ]
