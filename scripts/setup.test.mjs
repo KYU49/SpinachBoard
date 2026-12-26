@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { isWranglerAuthenticated, updateWranglerConfig } from './setup.mjs';
+import { isWranglerAuthenticated, normalizeDomainInput, updateWranglerConfig } from './setup.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -84,4 +84,14 @@ test('setup.mjs --help exits 0 without touching network or files', () => {
   });
   assert.equal(res.status, 0);
   assert.match(res.stdout, /SpinachBoard/);
+});
+
+test('normalizeDomainInput handles fallback, URL stripping, and invalid inputs', () => {
+  assert.equal(normalizeDomainInput('', 'board.ejapon.icu'), 'board.ejapon.icu');
+  assert.equal(normalizeDomainInput('   ', 'board.ejapon.icu'), 'board.ejapon.icu');
+  assert.equal(normalizeDomainInput('https://spinach.ejapon.icu/'), 'spinach.ejapon.icu');
+  assert.equal(normalizeDomainInput('http://spinach.ejapon.icu///'), 'spinach.ejapon.icu');
+  assert.equal(normalizeDomainInput('bad..domain'), null);
+  assert.equal(normalizeDomainInput('no-dot'), null);
+  assert.equal(normalizeDomainInput('http://bad/path/here'), null);
 });

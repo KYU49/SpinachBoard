@@ -20,8 +20,8 @@ function printHelp() {
 
 実行内容:
   1. wrangler のログイン状態を確認
-  2. 公開ドメインを確認 (デフォルト: board.ejapon.icu)
-  3. 共通合言葉 SPINACH_SECRET を確認（空 Enter で自動生成）
+  2. 公開先サブドメインを設定 [default: board.ejapon.icu]
+  3. 共通合言葉 SPINACH_SECRET を設定 [default: 自動生成]
   4. D1 データベース (spinach-board) を検出/作成し wrangler.jsonc に反映
   5. wrangler.jsonc のカスタムドメイン設定 (routes) を有効化
   6. D1 マイグレーションを本番環境に適用
@@ -49,6 +49,28 @@ export function isWranglerAuthenticated(result) {
     return false;
   }
   return true;
+}
+
+export function normalizeDomainInput(raw, fallback = 'board.ejapon.icu') {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) {
+    return fallback;
+  }
+  const cleaned = trimmed
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/+$/, '')
+    .trim();
+  if (
+    !cleaned ||
+    !/^[a-zA-Z0-9.-]+$/.test(cleaned) ||
+    cleaned.includes('..') ||
+    cleaned.startsWith('.') ||
+    cleaned.endsWith('.') ||
+    !cleaned.includes('.')
+  ) {
+    return null;
+  }
+  return cleaned;
 }
 
 export function updateWranglerConfig(content, { databaseId, domain }) {
@@ -109,35 +131,47 @@ async function main() {
     process.exit(1);
   }
 
+  const config = fs.readFileSync(wranglerPath, 'utf8');
+  const domainMatch = config.match(/"BOARD_DOMAIN"\s*:\s*"([^"]+)"/);
+  const defaultDomain = domainMatch ? domainMatch[1] : 'board.ejapon.icu';
+
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  let domain = 'board.ejapon.icu';
+  let domain = defaultDomain;
   let secret = '';
 
   try {
-    const domainInput = (await rl.question('\n2) 使用するドメイン [board.ejapon.icu]: ')).trim();
-    if (domainInput) {
-      if (!/^[a-zA-Z0-9.-]+$/.test(domainInput) || domainInput.includes('..')) {
-        console.error('エラー: 有効なホスト名を入力してください（例: board.ejapon.icu）。');
-        process.exit(1);
+    console.log('\n2) 公開先サブドメインの設定');
+    console.log('   掲示板の URL（https://<サブドメイン>）を設定します。Cloudflare の DNS も自動追加されます。');
+    console.log('   このままでよければ、何も入力せず Enter を押してください。');
+    while (true) {
+      const domainInput = await rl.question(`   > サブドメイン [default: ${defaultDomain}]: `);
+      const normalized = normalizeDomainInput(domainInput, defaultDomain);
+      if (normalized) {
+        domain = normalized;
+        break;
       }
-      domain = domainInput;
+      console.log('   ! 有効なドメイン名を入力してください（例: board.ejapon.icu）。');
     }
+    console.log(`   → 公開 URL: https://${domain}`);
 
-    const generated = crypto.randomBytes(32).toString('hex');
-    const secretInput = (
-      await rl.question(
-        '\n3) 共通合言葉 SPINACH_SECRET を入力（空のまま Enter でランダム値を自動生成）: '
-      )
-    ).trim();
-    secret = secretInput || generated;
-    if (secret.length < 16) {
-      console.warn('警告: SPINACH_SECRET は 16 文字以上を推奨します。');
+    console.log('\n3) 共通合言葉（SPINACH_SECRET）の設定');
+    console.log('   ブラウザのログインと全エージェントの接続に使う合言葉です。');
+    console.log('   何も入力せず Enter を押すと、安全なランダム文字列を自動生成します。');
+    const secretInput = (await rl.question('   > 合言葉 [default: 自動生成]: ')).trim();
+    if (secretInput) {
+      secret = secretInput;
+      if (secret.length < 16) {
+        console.warn('   ! 注意: 合言葉は 16 文字以上を推奨します。');
+      }
+      console.log('   → 合言葉: 入力された値を使用します');
+    } else {
+      secret = crypto.randomBytes(32).toString('hex');
+      console.log('   → 合言葉: 自動生成しました（セットアップ完了時に表示します）');
     }
   } finally {
     rl.close();
   }
 
-  const config = fs.readFileSync(wranglerPath, 'utf8');
   let databaseId = null;
 
   if (config.includes('REPLACE_WITH_D1_DATABASE_ID')) {
