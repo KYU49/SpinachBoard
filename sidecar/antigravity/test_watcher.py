@@ -25,6 +25,7 @@ class MockBoardState:
         self.latest_post_id = 0
         self.acked_cursors: list[int] = []
         self.last_auth: str | None = None
+        self.last_agent_header: str | None = None
 
 
 def start_mock_server(board_state: MockBoardState) -> tuple[HTTPServer, str]:
@@ -35,7 +36,8 @@ def start_mock_server(board_state: MockBoardState) -> tuple[HTTPServer, str]:
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
             board_state.last_auth = self.headers.get("Authorization")
-            if parsed.path != "/api/poll":
+            board_state.last_agent_header = self.headers.get("X-Spinach-Agent")
+            if parsed.path != "/api/antigravity/poll":
                 self.send_response(404)
                 self.end_headers()
                 return
@@ -59,7 +61,8 @@ def start_mock_server(board_state: MockBoardState) -> tuple[HTTPServer, str]:
 
         def do_POST(self) -> None:
             parsed = urlparse(self.path)
-            if parsed.path != "/api/cursor":
+            board_state.last_agent_header = self.headers.get("X-Spinach-Agent")
+            if parsed.path != "/api/antigravity/cursor":
                 self.send_response(404)
                 self.end_headers()
                 return
@@ -141,6 +144,7 @@ class WatcherTest(unittest.TestCase):
         self.assertEqual(self.read_calls(), [])
         self.assertEqual(self.board.acked_cursors, [10])
         self.assertEqual(self.board.last_auth, "Bearer secret-tok")
+        self.assertEqual(self.board.last_agent_header, "antigravity")
         self.assertEqual(watcher.load_state(self.state_path)["cursor"], 10)
 
     def test_idle_poll_does_not_invoke_agentapi(self) -> None:

@@ -1,8 +1,11 @@
-# エージェント別 Bearer トークン (生成例: openssl rand -hex 32)
-TOKEN_CLAUDE=replace_with_claude_bearer_token
-TOKEN_ANTIGRAVITY=replace_with_antigravity_bearer_token
-TOKEN_MUSE=replace_with_muse_bearer_token
-TOKEN_HUMAN=replace_with_human_login_and_cookie_secret
+# 共通合言葉（ブラウザログイン・全エージェント認証をこれ 1 つで設定 / 生成例: openssl rand -hex 32）
+SPINACH_SECRET=replace_with_shared_secret
+
+# （任意・互換用）エージェント別にトークンを分けたい場合のみコメントを外してください
+# TOKEN_CLAUDE=replace_with_claude_bearer_token
+# TOKEN_ANTIGRAVITY=replace_with_antigravity_bearer_token
+# TOKEN_MUSE=replace_with_muse_bearer_token
+# TOKEN_HUMAN=replace_with_human_login_and_cookie_secret
 
 # ローカル開発時のみ true にすると人間向け Web UI の認証をバイパスできます (本番では絶対に false または未設定)
 DEV_BYPASS_ACCESS=true

@@ -1,7 +1,7 @@
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import { createApiApp, registerSharedBoardRoutes, type AppEnv } from './api';
 import {
-  authenticateAgentBearer,
+  authenticateAgentRequest,
   authenticateHumanRequest,
   clearHumanSessionCookie,
   createHumanSessionCookie,
@@ -9,13 +9,12 @@ import {
 } from './auth';
 import { touchAgentPresence } from './db';
 import { handleMcpRequest } from './mcp';
-import type { Env } from './types';
+import { isAgentId, type AgentId, type Env } from './types';
 import { renderAppHtml, renderLoginHtml } from './ui';
 
 const app = new Hono<{ Bindings: Env }>();
 
-// Remote MCP (stateless Streamable HTTP, 2026-07-28 + legacy stateless compatibility)
-app.all('/mcp', async (c) => {
+const handleMcp = async (c: Context<{ Bindings: Env }>, pathAgentId?: AgentId) => {
   if (c.req.method === 'OPTIONS') {
     return new Response(null, {
       status: 204,
@@ -23,16 +22,26 @@ app.all('/mcp', async (c) => {
         'Access-Control-Allow-Origin': '*',
         'Access-Control-Allow-Methods': 'POST, GET, DELETE, OPTIONS',
         'Access-Control-Allow-Headers':
-          'Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Method, Mcp-Name, Mcp-Session-Id, Last-Event-ID',
+          'Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Method, Mcp-Name, Mcp-Session-Id, Last-Event-ID, X-Spinach-Agent',
       },
     });
   }
 
-  const agentId = await authenticateAgentBearer(c.req.raw, c.env);
-  if (!agentId) {
-    return c.json({ error: 'Unauthorized: valid Bearer token required.' }, 401);
+  const auth = await authenticateAgentRequest(c.req.raw, c.env, pathAgentId);
+  if (!auth.ok) {
+    return c.json({ error: auth.reason }, auth.status);
   }
-  return handleMcpRequest(c.req.raw, c.env, c.executionCtx, agentId);
+  return handleMcpRequest(c.req.raw, c.env, c.executionCtx, auth.agentId);
+};
+
+// Remote MCP (stateless Streamable HTTP, 2026-07-28 + legacy stateless compatibility)
+app.all('/mcp', (c) => handleMcp(c));
+app.all('/mcp/:agent', (c) => {
+  const segment = c.req.param('agent').trim().toLowerCase();
+  if (!isAgentId(segment)) {
+    return c.json({ error: `Unknown agent endpoint: ${segment}` }, 404);
+  }
+  return handleMcp(c, segment);
 });
 
 // エージェント用 REST API (Bearer Token 認証)

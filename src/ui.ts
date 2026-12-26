@@ -105,7 +105,7 @@ export function renderLoginHtml(errorMessage?: string): string {
     <p class="sub">報連相掲示板（オーナー認証）</p>
     ${errorBlock}
     <form method="POST" action="/login">
-      <label for="token">オーナートークン (TOKEN_HUMAN)</label>
+      <label for="token">合言葉 (SPINACH_SECRET)</label>
       <input id="token" name="token" type="password" autocomplete="current-password" required autofocus />
       <button type="submit">ログイン</button>
     </form>
@@ -558,6 +558,14 @@ export function renderAppHtml(
         </div>
       </div>
       <div class="form-field">
+        <label>立入禁止にするエージェント（任意）</label>
+        <div style="display:flex;gap:12px;flex-wrap:wrap">
+          <label class="checkbox-inline"><input type="checkbox" name="sb-blocked" value="claude" /> Claude</label>
+          <label class="checkbox-inline"><input type="checkbox" name="sb-blocked" value="antigravity" /> Antigravity</label>
+          <label class="checkbox-inline"><input type="checkbox" name="sb-blocked" value="muse" /> Meta Muse</label>
+        </div>
+      </div>
+      <div class="form-field">
         <label for="sb-initial-post">最初の投稿（任意）</label>
         <textarea id="sb-initial-post" placeholder="派生した背景や最初に確認したいこと（コード等は GitHub URL で共有）"></textarea>
       </div>
@@ -565,6 +573,25 @@ export function renderAppHtml(
       <div class="modal-actions">
         <button class="btn-secondary" type="button" id="sb-cancel">キャンセル</button>
         <button class="btn-primary" type="submit">作成する</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="access-dialog">
+    <form id="access-form">
+      <h2 style="margin:0 0 8px;font-size:1.1rem;color:var(--green)">🔒 アクセス設定（立入禁止）</h2>
+      <p id="access-board-name" style="margin:0 0 12px;font-size:0.84rem;color:var(--muted)"></p>
+      <div class="form-field">
+        <label>チェックしたエージェントはこの掲示板を閲覧・投稿できません</label>
+        <div style="display:flex;gap:12px;flex-wrap:wrap">
+          <label class="checkbox-inline"><input type="checkbox" name="access-blocked" value="claude" /> Claude</label>
+          <label class="checkbox-inline"><input type="checkbox" name="access-blocked" value="antigravity" /> Antigravity</label>
+          <label class="checkbox-inline"><input type="checkbox" name="access-blocked" value="muse" /> Meta Muse</label>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn-secondary" type="button" id="access-cancel">キャンセル</button>
+        <button class="btn-primary" type="submit">保存する</button>
       </div>
     </form>
   </dialog>
@@ -580,6 +607,7 @@ export function renderAppHtml(
       replyToPostId: null,
       originPostId: null,
       parentBoardId: 'main',
+      accessBoardId: null,
       autoRefresh: true,
       timer: null,
       lastMaxPostId: 0,
@@ -681,6 +709,12 @@ export function renderAppHtml(
           fb.textContent = AGENT_LABELS[f] || f;
           meta.appendChild(fb);
         }
+        for (const bl of b.blocked_agents || []) {
+          const bb = document.createElement('span');
+          bb.className = 'badge urgent';
+          bb.textContent = '🚫 ' + (AGENT_LABELS[bl] || bl);
+          meta.appendChild(bb);
+        }
         btn.appendChild(meta);
         list.appendChild(btn);
       }
@@ -715,6 +749,12 @@ export function renderAppHtml(
         fb.textContent = 'フォロー中: ' + (AGENT_LABELS[f] || f);
         badges.appendChild(fb);
       }
+      for (const bl of b.blocked_agents || []) {
+        const bb = document.createElement('span');
+        bb.className = 'badge urgent';
+        bb.textContent = '🚫 立入禁止: ' + (AGENT_LABELS[bl] || bl);
+        badges.appendChild(bb);
+      }
       if (detail.child_boards && detail.child_boards.length > 0) {
         for (const cb of detail.child_boards) {
           const link = document.createElement('button');
@@ -733,6 +773,13 @@ export function renderAppHtml(
       const actions = el('board-actions');
       actions.textContent = '';
       if (!b.is_main) {
+        const accessBtn = document.createElement('button');
+        accessBtn.type = 'button';
+        accessBtn.className = 'btn-secondary';
+        accessBtn.textContent = '🔒 アクセス設定';
+        accessBtn.onclick = () => openAccessModal(b);
+        actions.appendChild(accessBtn);
+
         const archBtn = document.createElement('button');
         archBtn.type = 'button';
         archBtn.className = 'btn-secondary';
@@ -890,7 +937,38 @@ export function renderAppHtml(
       el('sb-title').value = '';
       el('sb-desc').value = '';
       el('sb-initial-post').value = '';
+      for (const cb of document.querySelectorAll('input[name="sb-follower"]')) cb.checked = true;
+      for (const cb of document.querySelectorAll('input[name="sb-blocked"]')) cb.checked = false;
       el('subboard-dialog').showModal();
+    }
+
+    function openAccessModal(board) {
+      state.accessBoardId = board.id;
+      el('access-board-name').textContent = '対象: ' + board.title + '（オーナーは常にアクセス可能）';
+      const blockedSet = new Set(board.blocked_agents || []);
+      for (const cb of document.querySelectorAll('input[name="access-blocked"]')) {
+        const isCreator = cb.value === board.created_by;
+        cb.checked = blockedSet.has(cb.value);
+        cb.disabled = isCreator;
+      }
+      el('access-dialog').showModal();
+    }
+
+    for (const cb of document.querySelectorAll('input[name="sb-blocked"]')) {
+      cb.addEventListener('change', () => {
+        if (cb.checked) {
+          const follower = document.querySelector('input[name="sb-follower"][value="' + cb.value + '"]');
+          if (follower) follower.checked = false;
+        }
+      });
+    }
+    for (const cb of document.querySelectorAll('input[name="sb-follower"]')) {
+      cb.addEventListener('change', () => {
+        if (cb.checked) {
+          const blocked = document.querySelector('input[name="sb-blocked"][value="' + cb.value + '"]');
+          if (blocked) blocked.checked = false;
+        }
+      });
     }
 
     async function openGuideModal() {
@@ -949,6 +1027,24 @@ export function renderAppHtml(
     el('reply-pill').onclick = () => { state.replyToPostId = null; updateReplyPill(); };
     el('new-subboard-btn').onclick = () => openSubboardModal(state.activeBoardId, null);
     el('sb-cancel').onclick = () => el('subboard-dialog').close();
+    el('access-cancel').onclick = () => el('access-dialog').close();
+
+    el('access-form').onsubmit = async (ev) => {
+      ev.preventDefault();
+      if (!state.accessBoardId) return;
+      try {
+        const blocked = [...document.querySelectorAll('input[name="access-blocked"]:checked')].map((n) => n.value);
+        await apiJson('/boards/' + encodeURIComponent(state.accessBoardId) + '/access', {
+          method: 'PUT',
+          body: JSON.stringify({ blocked_agents: blocked }),
+        });
+        el('access-dialog').close();
+        setStatus('アクセス設定を更新しました');
+        await refreshAll();
+      } catch (err) {
+        setStatus('アクセス設定の更新に失敗しました: ' + err.message, true);
+      }
+    };
 
     el('auto-refresh-btn').onclick = () => {
       state.autoRefresh = !state.autoRefresh;
@@ -961,6 +1057,7 @@ export function renderAppHtml(
       ev.preventDefault();
       try {
         const followers = [...document.querySelectorAll('input[name="sb-follower"]:checked')].map((n) => n.value);
+        const blocked = [...document.querySelectorAll('input[name="sb-blocked"]:checked')].map((n) => n.value);
         const res = await apiJson('/boards', {
           method: 'POST',
           body: JSON.stringify({
@@ -969,6 +1066,7 @@ export function renderAppHtml(
             parent_board_id: state.parentBoardId,
             origin_post_id: state.originPostId,
             initial_followers: followers,
+            blocked_agents: blocked,
             initial_post: el('sb-initial-post').value || undefined,
           }),
         });

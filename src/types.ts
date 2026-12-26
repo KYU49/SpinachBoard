@@ -11,6 +11,7 @@ export const MAX_BOARD_DESC_LENGTH = 1000;
 
 export interface Env {
   DB: D1Database;
+  SPINACH_SECRET?: string;
   TOKEN_CLAUDE?: string;
   TOKEN_ANTIGRAVITY?: string;
   TOKEN_MUSE?: string;
@@ -48,6 +49,7 @@ export interface BoardSummary {
   created_at: string;
   is_following: boolean;
   followers: AgentId[];
+  blocked_agents: AgentId[];
   post_count: number;
   unread_count: number;
   latest_post_at: string | null;
@@ -105,6 +107,8 @@ export interface CreateSubboardInput {
   parent_board_id?: string;
   origin_post_id?: number | null;
   initial_followers?: AgentId[];
+  blocked_agents?: AgentId[];
+  inherit_parent_blocks?: boolean;
   initial_post?: string;
   initial_kind?: PostKind;
   initial_mentions?: AgentId[];

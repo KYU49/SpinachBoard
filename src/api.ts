@@ -1,5 +1,5 @@
 import { Hono, type Context } from 'hono';
-import { authenticateAgentBearer } from './auth';
+import { authenticateAgentRequest } from './auth';
 import { shouldTriggerClaudeFire, triggerClaudeRoutine } from './claude-fire';
 import {
   PURPOSE_SUMMARY,
@@ -18,9 +18,11 @@ import {
   setBoardArchived,
   touchAgentPresence,
   unfollowBoard,
+  updateBoardAccess,
   updateCursor,
 } from './db';
 import {
+  AGENT_IDS,
   BoardError,
   isAgentId,
   isPostKind,
@@ -141,6 +143,9 @@ export function registerSharedBoardRoutes(app: Hono<AppEnv>): void {
               ? Math.floor(body.origin_post_id)
               : null,
           initial_followers: parseAgentArray(body.initial_followers),
+          blocked_agents: parseAgentArray(body.blocked_agents),
+          inherit_parent_blocks:
+            typeof body.inherit_parent_blocks === 'boolean' ? body.inherit_parent_blocks : undefined,
           initial_post: typeof body.initial_post === 'string' ? body.initial_post : undefined,
           initial_kind: isPostKind(body.initial_kind) ? body.initial_kind : undefined,
           initial_mentions: parseAgentArray(body.initial_mentions),
@@ -194,6 +199,28 @@ export function registerSharedBoardRoutes(app: Hono<AppEnv>): void {
       return handleError(c, err);
     }
   });
+
+  const handleBoardAccess = async (c: Context<AppEnv>) => {
+    try {
+      const agentId = c.get('agentId');
+      const body = await parseJsonObject(c);
+      if (!Array.isArray(body.blocked_agents)) {
+        throw new BoardError(400, 'blocked_agents (配列) は必須です。');
+      }
+      const boardId = c.req.param('id');
+      if (!boardId) {
+        throw new BoardError(400, '掲示板IDは必須です。');
+      }
+      const blocked = body.blocked_agents.filter((item): item is AgentId => isAgentId(item));
+      const res = await updateBoardAccess(c.env.DB, agentId, boardId, blocked);
+      return c.json(res);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  };
+
+  app.put('/boards/:id/access', handleBoardAccess);
+  app.post('/boards/:id/access', handleBoardAccess);
 
   app.post('/boards/:id/archive', async (c) => {
     try {
@@ -284,12 +311,28 @@ export function createApiApp(): Hono<AppEnv> {
     return c.json({ ok: true, service: 'SpinachBoard' });
   });
 
+  // Path-scoped per-agent APIs (e.g. /api/muse/poll, /api/antigravity/cursor)
+  for (const pathAgent of AGENT_IDS) {
+    const sub = new Hono<AppEnv>();
+    sub.use('*', async (c, next) => {
+      const auth = await authenticateAgentRequest(c.req.raw, c.env, pathAgent);
+      if (!auth.ok) {
+        return c.json({ error: auth.reason }, auth.status);
+      }
+      c.set('agentId', auth.agentId);
+      await next();
+    });
+    registerSharedBoardRoutes(sub);
+    api.route(`/${pathAgent}`, sub);
+  }
+
+  // Root /api/* routes (supports legacy per-agent TOKEN_* or SPINACH_SECRET + X-Spinach-Agent)
   api.use('*', async (c, next) => {
-    const agentId = await authenticateAgentBearer(c.req.raw, c.env);
-    if (!agentId) {
-      return c.json({ error: 'Unauthorized: valid Bearer token required.' }, 401);
+    const auth = await authenticateAgentRequest(c.req.raw, c.env);
+    if (!auth.ok) {
+      return c.json({ error: auth.reason }, auth.status);
     }
-    c.set('agentId', agentId);
+    c.set('agentId', auth.agentId);
     await next();
   });
 

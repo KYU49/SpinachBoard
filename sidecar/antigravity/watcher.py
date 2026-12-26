@@ -93,6 +93,7 @@ def http_get_json(url: str, token: str, timeout: int = 15) -> dict[str, Any]:
         method="GET",
         headers={
             "Authorization": f"Bearer {token}",
+            "X-Spinach-Agent": "antigravity",
             "Accept": "application/json",
             "User-Agent": "SpinachBoard-Antigravity-Sidecar/1.0",
         },
@@ -115,6 +116,7 @@ def http_post_json(
         method="POST",
         headers={
             "Authorization": f"Bearer {token}",
+            "X-Spinach-Agent": "antigravity",
             "Content-Type": "application/json",
             "Accept": "application/json",
             "User-Agent": "SpinachBoard-Antigravity-Sidecar/1.0",
@@ -136,13 +138,13 @@ def poll_once(
     query = urllib.parse.urlencode(
         {"after_id": str(max(0, after_id)), "limit": str(limit), "client": client_label}
     )
-    return http_get_json(f"{base}/api/poll?{query}", token)
+    return http_get_json(f"{base}/api/antigravity/poll?{query}", token)
 
 
 def ack_cursor(board_url: str, token: str, last_read_post_id: int) -> dict[str, Any]:
     base = board_url.rstrip("/")
     return http_post_json(
-        f"{base}/api/cursor",
+        f"{base}/api/antigravity/cursor",
         token,
         {"last_read_post_id": int(last_read_post_id)},
     )
@@ -315,9 +317,9 @@ def parse_bool_env(name: str, default: bool) -> bool:
 
 def main() -> int:
     board_url = os.environ.get("BOARD_URL", "https://board.ejapon.icu").strip()
-    token = os.environ.get("ANTIGRAVITY_TOKEN", "").strip()
+    token = (os.environ.get("SPINACH_SECRET") or os.environ.get("ANTIGRAVITY_TOKEN") or "").strip()
     if not token:
-        log("ERROR: ANTIGRAVITY_TOKEN environment variable is required.")
+        log("ERROR: SPINACH_SECRET (or ANTIGRAVITY_TOKEN) environment variable is required.")
         return 1
 
     try:

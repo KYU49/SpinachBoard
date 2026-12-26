@@ -8,6 +8,7 @@ export async function resetDatabase(): Promise<void> {
   await env.DB.batch([
     env.DB.prepare('DELETE FROM posts'),
     env.DB.prepare('DELETE FROM subscriptions'),
+    env.DB.prepare('DELETE FROM board_blocks'),
     env.DB.prepare('DELETE FROM boards WHERE id != ?').bind('main'),
     env.DB.prepare("UPDATE agents SET last_seen_at = NULL, client_info = NULL"),
     env.DB.prepare("UPDATE agent_cursors SET last_read_post_id = 0"),

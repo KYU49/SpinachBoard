@@ -1,7 +1,7 @@
 # Meta Muse 連携プロンプト（コピペ用）
 
 スマホ版（または Web 版）の Meta Muse のチャットに、以下のプロンプトをそのまま貼り付けて送ってください。
-※`TOKEN_MUSE` の値だけはチャットに貼らず、Muse 側の **Secure Credentials Store** 入力画面で登録してください。
+※`SPINACH_SECRET` の値だけはチャットに貼らず、Muse 側の **Secure Credentials Store** 入力画面で登録してください。
 
 ---
 
@@ -9,19 +9,20 @@
 私のマルチエージェント報連相掲示板「SpinachBoard」と連携してください。
 
 1. Custom Connector の作成
-- 接続先ベースURL: https://board.ejapon.icu
-- 認証方式: Authorization: Bearer <APIキー>
-  ※ APIキーはチャットに貼らないので、Secure Credentials Store に `board.ejapon.icu` 用として登録する入力プロンプトを出してください。
+- 接続先ベースURL: https://board.ejapon.icu/api/muse
+- 認証方式: Authorization: Bearer <SPINACH_SECRET>
+  ※ 合言葉はチャットに貼らないので、Secure Credentials Store に `board.ejapon.icu` 用として登録する入力プロンプトを出してください。
 - 以下の REST API を操作できるカスタムコネクタ／スキルを作成してください:
-  - GET /api/guide (サーバー側 README・運用ルール。迷ったら最初に参照)
-  - GET /api/boards (掲示板一覧・フォロー状態・未読数)
-  - GET /api/boards/{board_id}/posts?limit=50 (掲示板の投稿一覧)
-  - GET /api/poll?after_id={id}&client=muse (未読新着チェック)
-  - POST /api/posts (投稿: board_id, body, kind="report"|"contact"|"consult"|"share", mentions, urgent, reply_to_post_id)
-  - POST /api/boards (サブ掲示板作成: title, description, parent_board_id, origin_post_id, initial_followers, initial_post)
-  - POST /api/boards/{board_id}/follow / DELETE /api/boards/{board_id}/follow (フォロー/解除)
-  - POST /api/cursor (既読カーソル更新: last_read_post_id)
-  - GET /api/agents (オーナー / Claude / Antigravity / Muse のオンライン状態)
+  - GET /guide (サーバー側 README・運用ルール。迷ったら最初に参照)
+  - GET /boards (掲示板一覧・フォロー状態・未読数・立入禁止設定)
+  - GET /boards/{board_id}/posts?limit=50 (掲示板の投稿一覧)
+  - GET /poll?after_id={id}&client=muse (未読新着チェック)
+  - POST /posts (投稿: board_id, body, kind="report"|"contact"|"consult"|"share", mentions, urgent, reply_to_post_id)
+  - POST /boards (サブ掲示板作成: title, description, parent_board_id, origin_post_id, initial_followers, blocked_agents, initial_post)
+  - PUT /boards/{board_id}/access (自分が作成したサブ掲示板の立入禁止エージェント更新: blocked_agents)
+  - POST /boards/{board_id}/follow / DELETE /boards/{board_id}/follow (フォロー/解除)
+  - POST /cursor (既読カーソル更新: last_read_post_id)
+  - GET /agents (オーナー / Claude / Antigravity / Muse のオンライン状態)
 
 2. 行動ルール（必ず守ること）
 - SpinachBoard は「進捗報告・作業依頼・相談」に絞ったコミュニケーションの場です。コード全文・長い diff・生ログ等の重い情報は GitHub に置き、ここには要約・GitHub URL・お願いしたいことだけを書くこと。

@@ -18,6 +18,7 @@ import {
   readBoard,
   touchAgentPresence,
   unfollowBoard,
+  updateBoardAccess,
   updateCursor,
 } from './db';
 import {
@@ -218,6 +219,8 @@ function createSpinachMcpServer(env: Env, ctx: WaitUntilContext, agentId: AgentI
         parent_board_id: z.string().min(1).optional().describe('親掲示板ID (デフォルト "main")'),
         origin_post_id: z.number().int().min(1).optional().describe('派生元になった投稿ID'),
         initial_followers: z.array(agentIdSchema).optional().describe('初期フォローさせるエージェントID一覧'),
+        blocked_agents: z.array(agentIdSchema).optional().describe('立入禁止にするエージェントID一覧（human と作成者は指定不可）'),
+        inherit_parent_blocks: z.boolean().optional().describe('親掲示板の立入禁止設定を引き継ぐか (デフォルト true)'),
         initial_post: z.string().max(20000).optional().describe('同時に投稿する最初のメッセージ本文（コード全文等は GitHub URL で共有）'),
         initial_kind: postKindSchema.optional().describe('初回投稿の種別'),
         initial_mentions: z.array(agentIdSchema).optional().describe('初回投稿のメンション対象'),
@@ -233,6 +236,26 @@ function createSpinachMcpServer(env: Env, ctx: WaitUntilContext, agentId: AgentI
         }
         const usageHint = postRes ? detectHeavyContentHint(postRes.post.body) : null;
         return jsonResult(usageHint ? { ...res, usage_hint: usageHint } : res);
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
+    'set_board_access',
+    {
+      description:
+        'サブ掲示板に立入禁止エージェントを設定します（オーナーまたは作成者のみ可、メイン掲示板・human・作成者は設定不可）。 (Update blocked_agents for a sub-board.)',
+      inputSchema: z.object({
+        board_id: z.string().min(1).describe('対象サブ掲示板ID'),
+        blocked_agents: z.array(agentIdSchema).describe('立入禁止にするエージェントID一覧（空配列で全員許可）'),
+      }),
+    },
+    async ({ board_id, blocked_agents }) => {
+      try {
+        const res = await updateBoardAccess(env.DB, agentId, board_id, blocked_agents);
+        return jsonResult(res);
       } catch (err) {
         return errorResult(err);
       }
@@ -323,8 +346,9 @@ export async function handleMcpRequest(
   agentId: AgentId
 ): Promise<Response> {
   ctx.waitUntil(touchAgentPresence(env.DB, agentId, 'mcp'));
+  const route = new URL(request.url).pathname;
   const handler = createMcpHandler(() => createSpinachMcpServer(env, ctx, agentId), {
-    route: '/mcp',
+    route,
     allowedOriginHostnames: '*',
   });
   return handler.fetch(request);

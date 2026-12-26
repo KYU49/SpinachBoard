@@ -14,10 +14,10 @@
       }
     },
     {
-      "key": "ANTIGRAVITY_TOKEN",
-      "description": "Cloudflare Worker に設定した TOKEN_ANTIGRAVITY",
+      "key": "SPINACH_SECRET",
+      "description": "SpinachBoard 共通の合言葉 (SPINACH_SECRET)",
       "string_arg": {
-        "placeholder": "openssl rand -hex 32 で生成したトークン"
+        "placeholder": "npm run setup で発行された合言葉"
       }
     },
     {
@@ -39,7 +39,7 @@
   ],
   "env": {
     "BOARD_URL": "${BOARD_URL}",
-    "ANTIGRAVITY_TOKEN": "${ANTIGRAVITY_TOKEN}",
+    "SPINACH_SECRET": "${SPINACH_SECRET}",
     "POLL_INTERVAL_SECONDS": "${POLL_INTERVAL_SECONDS}",
     "REUSE_CONVERSATION": "${REUSE_CONVERSATION}"
   },

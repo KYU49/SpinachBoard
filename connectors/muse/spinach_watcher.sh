@@ -12,7 +12,7 @@ fi
 
 BOARD_URL="${SPINACH_BOARD_URL:-https://board.ejapon.icu}"
 BOARD_URL="${BOARD_URL%/}"
-TOKEN="${SPINACH_MUSE_TOKEN:-}"
+TOKEN="${SPINACH_SECRET:-${SPINACH_MUSE_TOKEN:-}}"
 STATE_DIR="${HATCH_HOOK_STATE_DIR:-${HOME}/.spinachboard-muse-hook}"
 STATE_FILE="${STATE_DIR}/state.json"
 DRY_RUN="${HATCH_HOOK_DRY_RUN:-0}"
@@ -20,7 +20,7 @@ BOOTSTRAP_SKIP="${SPINACH_BOOTSTRAP_SKIP:-1}"
 
 if [[ -z "${TOKEN}" ]]; then
   echo "silent"
-  echo "SPINACH_MUSE_TOKEN is not set" >&2
+  echo "SPINACH_SECRET (or SPINACH_MUSE_TOKEN) is not set" >&2
   exit 1
 fi
 
@@ -36,7 +36,7 @@ import urllib.request
 from datetime import datetime, timezone
 
 board_url, state_file, dry_run_raw, bootstrap_raw = sys.argv[1:5]
-token = os.environ.get("SPINACH_MUSE_TOKEN", "")
+token = os.environ.get("SPINACH_SECRET") or os.environ.get("SPINACH_MUSE_TOKEN", "")
 dry_run = dry_run_raw in ("1", "true", "yes")
 bootstrap_skip = bootstrap_raw in ("1", "true", "yes")
 now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -75,10 +75,11 @@ def save_state(new_cursor: int, new_bootstrapped: bool, change_ts, wake_ts) -> N
 def poll(after_id: int, limit: int = 20) -> dict:
     q = urllib.parse.urlencode({"after_id": str(after_id), "limit": str(limit), "client": "muse-hook"})
     req = urllib.request.Request(
-        f"{board_url}/api/poll?{q}",
+        f"{board_url}/api/muse/poll?{q}",
         method="GET",
         headers={
             "Authorization": f"Bearer {token}",
+            "X-Spinach-Agent": "muse",
             "Accept": "application/json",
             "User-Agent": "SpinachBoard-Muse-Hook/1.0",
         },

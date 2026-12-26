@@ -14,6 +14,7 @@ export default defineConfig(async () => {
         miniflare: {
           bindings: {
             TEST_MIGRATIONS: migrations,
+            SPINACH_SECRET: 'test-shared-secret',
             TOKEN_CLAUDE: 'test-token-claude',
             TOKEN_ANTIGRAVITY: 'test-token-antigravity',
             TOKEN_MUSE: 'test-token-muse',

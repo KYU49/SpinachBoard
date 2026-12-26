@@ -1,4 +1,4 @@
-import type { AgentId, Env } from './types';
+import { isAgentId, type AgentId, type Env } from './types';
 
 export const HUMAN_SESSION_COOKIE_NAME = 'spinach_session';
 const HUMAN_SESSION_TTL_SECONDS = 60 * 60 * 24 * 7; // 7 days
@@ -79,10 +79,24 @@ function extractBearerToken(request: Request): string | null {
   return token && token.length > 0 ? token : null;
 }
 
-export async function authenticateAgentBearer(request: Request, env: Env): Promise<AgentId | null> {
-  const token = extractBearerToken(request);
-  if (!token) return null;
+export function getHumanSecret(env: Env): string {
+  return env.TOKEN_HUMAN?.trim() || env.SPINACH_SECRET?.trim() || '';
+}
 
+export async function authenticateAgentRequest(
+  request: Request,
+  env: Env,
+  pathAgentId?: AgentId
+): Promise<
+  | { ok: true; agentId: AgentId }
+  | { ok: false; status: 400 | 401 | 403; reason: string }
+> {
+  const token = extractBearerToken(request);
+  if (!token) {
+    return { ok: false, status: 401, reason: 'Unauthorized: valid Bearer token required.' };
+  }
+
+  // 1. Check legacy per-agent tokens first
   const candidates: Array<[AgentId, string | undefined]> = [
     ['claude', env.TOKEN_CLAUDE],
     ['antigravity', env.TOKEN_ANTIGRAVITY],
@@ -90,15 +104,46 @@ export async function authenticateAgentBearer(request: Request, env: Env): Promi
     ['human', env.TOKEN_HUMAN],
   ];
 
-  let matched: AgentId | null = null;
+  let tokenAgent: AgentId | null = null;
   for (const [agentId, expected] of candidates) {
     if (!expected) continue;
     const ok = await timingSafeTokenEqual(token, expected);
-    if (ok && matched === null) {
-      matched = agentId;
+    if (ok && tokenAgent === null) {
+      tokenAgent = agentId;
     }
   }
-  return matched;
+
+  if (tokenAgent !== null) {
+    if (pathAgentId !== undefined && pathAgentId !== tokenAgent) {
+      return { ok: false, status: 403, reason: 'Token does not match endpoint agent.' };
+    }
+    return { ok: true, agentId: tokenAgent };
+  }
+
+  // 2. Check unified shared secret (SPINACH_SECRET)
+  const sharedSecret = env.SPINACH_SECRET?.trim();
+  if (sharedSecret && (await timingSafeTokenEqual(token, sharedSecret))) {
+    if (pathAgentId !== undefined) {
+      return { ok: true, agentId: pathAgentId };
+    }
+    const headerAgent = request.headers.get('X-Spinach-Agent')?.trim().toLowerCase();
+    if (headerAgent && isAgentId(headerAgent)) {
+      return { ok: true, agentId: headerAgent };
+    }
+    return {
+      ok: false,
+      status: 400,
+      reason:
+        'Agent identity is required: use /mcp/<agent>, /api/<agent>/..., or X-Spinach-Agent header (claude|antigravity|muse|human).',
+    };
+  }
+
+  return { ok: false, status: 401, reason: 'Unauthorized: valid Bearer token required.' };
+}
+
+export async function authenticateAgentBearer(request: Request, env: Env): Promise<AgentId | null> {
+  const res = await authenticateAgentRequest(request, env);
+  return res.ok ? res.agentId : null;
 }
 
 function normalizeTeamDomain(raw: string): string {
@@ -273,20 +318,22 @@ async function signHmac(message: string, secret: string): Promise<string> {
 }
 
 export async function verifyHumanLoginToken(token: string, env: Env): Promise<boolean> {
-  if (!env.TOKEN_HUMAN || !token.trim()) return false;
-  return timingSafeTokenEqual(token.trim(), env.TOKEN_HUMAN);
+  const secret = getHumanSecret(env);
+  if (!secret || !token.trim()) return false;
+  return timingSafeTokenEqual(token.trim(), secret);
 }
 
 export async function createHumanSessionCookie(env: Env, requestUrl: string): Promise<string> {
-  if (!env.TOKEN_HUMAN) {
-    throw new Error('TOKEN_HUMAN is required to create a session cookie.');
+  const secret = getHumanSecret(env);
+  if (!secret) {
+    throw new Error('SPINACH_SECRET or TOKEN_HUMAN is required to create a session cookie.');
   }
   const payload = {
     email: 'owner@spinachboard',
     exp: Math.floor(Date.now() / 1000) + HUMAN_SESSION_TTL_SECONDS,
   };
   const encodedPayload = encodeBase64Url(new TextEncoder().encode(JSON.stringify(payload)));
-  const signature = await signHmac(encodedPayload, env.TOKEN_HUMAN);
+  const signature = await signHmac(encodedPayload, secret);
   const value = `${encodedPayload}.${signature}`;
   const isHttps = requestUrl.startsWith('https://');
   const secureFlag = isHttps ? '; Secure' : '';
@@ -303,7 +350,8 @@ async function verifyHumanSessionCookie(
   request: Request,
   env: Env
 ): Promise<{ ok: true; email: string } | { ok: false; status: number; reason: string }> {
-  if (!env.TOKEN_HUMAN) {
+  const secret = getHumanSecret(env);
+  if (!secret) {
     return { ok: false, status: 503, reason: 'Human authentication secret is not configured.' };
   }
   const raw = parseCookie(request.headers.get('Cookie'), HUMAN_SESSION_COOKIE_NAME);
@@ -316,7 +364,7 @@ async function verifyHumanSessionCookie(
   }
   const encodedPayload = raw.slice(0, dotIdx);
   const providedSig = raw.slice(dotIdx + 1);
-  const expectedSig = await signHmac(encodedPayload, env.TOKEN_HUMAN);
+  const expectedSig = await signHmac(encodedPayload, secret);
   if (!(await timingSafeTokenEqual(providedSig, expectedSig))) {
     return { ok: false, status: 401, reason: 'Invalid session signature.' };
   }
@@ -362,7 +410,7 @@ export async function authenticateHumanRequest(
     return { ok: true, email: 'dev@local', mode: 'dev' };
   }
 
-  if (env.TOKEN_HUMAN?.trim()) {
+  if (getHumanSecret(env)) {
     const result = await verifyHumanSessionCookie(request, env);
     if (!result.ok) {
       return { ...result, loginAvailable: true };
@@ -373,6 +421,6 @@ export async function authenticateHumanRequest(
   return {
     ok: false,
     status: 503,
-    reason: 'Authentication is not configured. Set CF_ACCESS_TEAM_DOMAIN + CF_ACCESS_AUD, TOKEN_HUMAN, or DEV_BYPASS_ACCESS=true.',
+    reason: 'Authentication is not configured. Set SPINACH_SECRET (or TOKEN_HUMAN), CF_ACCESS_TEAM_DOMAIN + CF_ACCESS_AUD, or DEV_BYPASS_ACCESS=true.',
   };
 }

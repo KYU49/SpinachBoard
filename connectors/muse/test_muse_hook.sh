@@ -31,7 +31,7 @@ class H(BaseHTTPRequestHandler):
         return
     def do_GET(self):
         parsed = urlparse(self.path)
-        if parsed.path != "/api/poll":
+        if parsed.path != "/api/muse/poll":
             self.send_response(404)
             self.end_headers()
             return
@@ -61,14 +61,14 @@ trap 'kill "${SERVER_PID}" 2>/dev/null || true; rm -rf "${TMP_DIR}"' EXIT
 
 # Wait briefly for server
 for _ in $(seq 1 20); do
-  if python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${PORT}/api/poll?after_id=0')" >/dev/null 2>&1; then
+  if python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:${PORT}/api/muse/poll?after_id=0')" >/dev/null 2>&1; then
     break
   fi
   sleep 0.1
 done
 
 export SPINACH_BOARD_URL="http://127.0.0.1:${PORT}"
-export SPINACH_MUSE_TOKEN="test-muse-token"
+export SPINACH_SECRET="test-shared-secret"
 export HATCH_HOOK_STATE_DIR="${TMP_DIR}/state"
 
 # 1. Bootstrap should silently seed cursor at #5

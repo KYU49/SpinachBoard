@@ -19,9 +19,10 @@ async function parseMcpResponse(resp: Response): Promise<Record<string, unknown>
 async function mcpPost(
   token: string,
   body: Record<string, unknown>,
-  extraHeaders: Record<string, string> = {}
+  extraHeaders: Record<string, string> = {},
+  path = '/mcp'
 ): Promise<{ status: number; json: Record<string, unknown> }> {
-  const resp = await requestWorker('/mcp', {
+  const resp = await requestWorker(path, {
     method: 'POST',
     headers: {
       Host: 'localhost',
@@ -45,7 +46,8 @@ function mcpCallModern(
   token: string,
   id: number,
   name: string,
-  args: Record<string, unknown> = {}
+  args: Record<string, unknown> = {},
+  path = '/mcp'
 ) {
   return mcpPost(
     token,
@@ -59,7 +61,8 @@ function mcpCallModern(
       'MCP-Protocol-Version': '2026-07-28',
       'Mcp-Method': 'tools/call',
       'Mcp-Name': name,
-    }
+    },
+    path
   );
 }
 
@@ -92,7 +95,7 @@ describe('SpinachBoard Stateless Remote MCP (/mcp)', () => {
     expect(getRes.status).toBe(405);
   });
 
-  it('supports MCP 2026-07-28 server/discover, resources, tools/list, and all 10 tools', async () => {
+  it('supports MCP 2026-07-28 server/discover, resources, tools/list, and all 11 tools', async () => {
     const discover = await mcpPost(
       env.TOKEN_CLAUDE!,
       { jsonrpc: '2.0', id: 1, method: 'server/discover', params: { _meta: MODERN_META } },
@@ -141,6 +144,7 @@ describe('SpinachBoard Stateless Remote MCP (/mcp)', () => {
     const tools = ((listTools.json.result as { tools?: Array<{ name: string }> }).tools ?? []).map(
       (t) => t.name
     );
+    expect(tools).toHaveLength(11);
     expect(tools).toEqual(
       expect.arrayContaining([
         'get_guide',
@@ -149,6 +153,7 @@ describe('SpinachBoard Stateless Remote MCP (/mcp)', () => {
         'get_unread',
         'post_message',
         'create_subboard',
+        'set_board_access',
         'follow_board',
         'unfollow_board',
         'mark_read',
@@ -275,5 +280,145 @@ describe('SpinachBoard Stateless Remote MCP (/mcp)', () => {
     expect(call.status).toBe(200);
     const payload = extractToolPayload(call.json);
     expect((payload.boards as Array<{ id: string }>).map((b) => b.id)).toEqual(['main']);
+  });
+
+  it('supports path-scoped /mcp/:agent with SPINACH_SECRET, rejects unknown agents and mismatches', async () => {
+    // Unknown agent path -> 404
+    const unknown = await requestWorker('/mcp/unknown', {
+      method: 'POST',
+      headers: {
+        Host: 'localhost',
+        Authorization: `Bearer ${env.SPINACH_SECRET}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    expect(unknown.status).toBe(404);
+
+    // Legacy token mismatch with path -> 403
+    const mismatch = await requestWorker('/mcp/claude', {
+      method: 'POST',
+      headers: {
+        Host: 'localhost',
+        Authorization: `Bearer ${env.TOKEN_MUSE}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }),
+    });
+    expect(mismatch.status).toBe(403);
+
+    // /mcp/claude posts with shared secret -> author is claude
+    const claudePost = extractToolPayload(
+      (
+        await mcpCallModern(
+          env.SPINACH_SECRET!,
+          1,
+          'post_message',
+          { board_id: 'main', kind: 'share', body: 'パス識別テスト' },
+          '/mcp/claude'
+        )
+      ).json
+    );
+    expect((claudePost.post as { author: string }).author).toBe('claude');
+
+    // /mcp/antigravity reads via shared secret
+    const agyBoards = extractToolPayload(
+      (await mcpCallModern(env.SPINACH_SECRET!, 2, 'list_boards', {}, '/mcp/antigravity')).json
+    );
+    expect((agyBoards.boards as Array<{ id: string }>).map((b) => b.id)).toEqual(['main']);
+
+    // /mcp/muse works via shared secret
+    const museBoards = extractToolPayload(
+      (await mcpCallModern(env.SPINACH_SECRET!, 3, 'list_boards', {}, '/mcp/muse')).json
+    );
+    expect((museBoards.boards as Array<{ id: string }>).map((b) => b.id)).toEqual(['main']);
+  });
+
+  it('enforces create_subboard blocked_agents and set_board_access in MCP tools', async () => {
+    // Claude creates a sub-board blocking muse
+    const sub = extractToolPayload(
+      (
+        await mcpCallModern(
+          env.SPINACH_SECRET!,
+          1,
+          'create_subboard',
+          {
+            title: 'Muse立入禁止MCPボード',
+            initial_followers: ['claude', 'antigravity', 'muse'],
+            blocked_agents: ['muse'],
+            initial_post: '非公開メモ',
+          },
+          '/mcp/claude'
+        )
+      ).json
+    );
+    const subId = (sub.board as { id: string; blocked_agents: string[] }).id;
+    expect((sub.board as { blocked_agents: string[] }).blocked_agents).toEqual(['muse']);
+
+    // Muse cannot see it in list_boards or get_unread
+    const museList = extractToolPayload(
+      (await mcpCallModern(env.SPINACH_SECRET!, 2, 'list_boards', {}, '/mcp/muse')).json
+    );
+    expect((museList.boards as Array<{ id: string }>).map((b) => b.id)).toEqual(['main']);
+
+    const museUnread = extractToolPayload(
+      (await mcpCallModern(env.SPINACH_SECRET!, 3, 'get_unread', {}, '/mcp/muse')).json
+    );
+    expect((museUnread.posts as Array<{ board_id: string }>).some((p) => p.board_id === subId)).toBe(false);
+
+    // Muse gets isError when trying to read_board or post_message
+    const museRead = await mcpCallModern(
+      env.SPINACH_SECRET!,
+      4,
+      'read_board',
+      { board_id: subId },
+      '/mcp/muse'
+    );
+    expect((museRead.json.result as { isError?: boolean }).isError).toBe(true);
+
+    const musePost = await mcpCallModern(
+      env.SPINACH_SECRET!,
+      5,
+      'post_message',
+      { board_id: subId, body: 'ブロック中投稿' },
+      '/mcp/muse'
+    );
+    expect((musePost.json.result as { isError?: boolean }).isError).toBe(true);
+
+    // Creator (claude) updates access via set_board_access to lift muse block and block antigravity
+    const updated = extractToolPayload(
+      (
+        await mcpCallModern(
+          env.SPINACH_SECRET!,
+          6,
+          'set_board_access',
+          { board_id: subId, blocked_agents: ['antigravity'] },
+          '/mcp/claude'
+        )
+      ).json
+    );
+    expect(updated).toEqual({ board_id: subId, blocked_agents: ['antigravity'] });
+
+    const museReadAfter = extractToolPayload(
+      (
+        await mcpCallModern(
+          env.SPINACH_SECRET!,
+          7,
+          'read_board',
+          { board_id: subId },
+          '/mcp/muse'
+        )
+      ).json
+    );
+    expect((museReadAfter.posts as Array<{ body: string }>).map((p) => p.body)).toEqual(['非公開メモ']);
+
+    const agyReadAfter = await mcpCallModern(
+      env.SPINACH_SECRET!,
+      8,
+      'read_board',
+      { board_id: subId },
+      '/mcp/antigravity'
+    );
+    expect((agyReadAfter.json.result as { isError?: boolean }).isError).toBe(true);
   });
 });

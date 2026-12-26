@@ -314,7 +314,11 @@ describe('SpinachBoard REST API & Auth', () => {
     expect(authedUi.status).toBe(200);
 
     // No auth configured -> fail closed 503
-    const misconfigured = await requestWorker('/', {}, { DEV_BYPASS_ACCESS: 'false', TOKEN_HUMAN: '' });
+    const misconfigured = await requestWorker(
+      '/',
+      {},
+      { DEV_BYPASS_ACCESS: 'false', TOKEN_HUMAN: '', SPINACH_SECRET: '' }
+    );
     expect(misconfigured.status).toBe(503);
   });
 
@@ -466,5 +470,269 @@ describe('SpinachBoard REST API & Auth', () => {
     const heavyData = (await heavyRes.json()) as { usage_hint?: string; post: { id: number } };
     expect(heavyData.post.id).toBeGreaterThan(0);
     expect(heavyData.usage_hint).toContain('GitHub');
+  });
+
+  it('supports single SPINACH_SECRET with path-scoped endpoints, X-Spinach-Agent header, and browser login', async () => {
+    const sharedEnv = {
+      SPINACH_SECRET: 'one-secret-to-rule-them-all',
+      TOKEN_CLAUDE: '',
+      TOKEN_ANTIGRAVITY: '',
+      TOKEN_MUSE: '',
+      TOKEN_HUMAN: '',
+      DEV_BYPASS_ACCESS: 'false',
+    };
+
+    for (const agent of ['claude', 'antigravity', 'muse'] as const) {
+      const res = await requestWorker(
+        `/api/${agent}/me`,
+        { headers: authHeaders(sharedEnv.SPINACH_SECRET) },
+        sharedEnv
+      );
+      expect(res.status).toBe(200);
+      expect((await res.json()) as { agent: string }).toMatchObject({ agent });
+    }
+
+    // X-Spinach-Agent header works on root /api/*
+    const hdrRes = await requestWorker(
+      '/api/me',
+      { headers: authHeaders(sharedEnv.SPINACH_SECRET, { 'X-Spinach-Agent': 'muse' }) },
+      sharedEnv
+    );
+    expect(hdrRes.status).toBe(200);
+    expect((await hdrRes.json()) as { agent: string }).toMatchObject({ agent: 'muse' });
+
+    // Missing agent on root /api/boards with shared secret returns 400
+    const missingAgent = await requestWorker(
+      '/api/boards',
+      { headers: authHeaders(sharedEnv.SPINACH_SECRET) },
+      sharedEnv
+    );
+    expect(missingAgent.status).toBe(400);
+
+    // Legacy per-agent token mismatched with path returns 403
+    const mismatch = await requestWorker('/api/claude/me', {
+      headers: authHeaders(env.TOKEN_MUSE!),
+    });
+    expect(mismatch.status).toBe(403);
+
+    // Browser login succeeds using SPINACH_SECRET alone (no TOKEN_HUMAN)
+    const loginRes = await requestWorker(
+      '/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: sharedEnv.SPINACH_SECRET }),
+      },
+      sharedEnv
+    );
+    expect(loginRes.status).toBe(303);
+    const cookiePair = (loginRes.headers.get('Set-Cookie') ?? '').split(';')[0]!;
+    const uiBoards = await requestWorker(
+      '/ui-api/boards',
+      { headers: { Cookie: cookiePair } },
+      sharedEnv
+    );
+    expect(uiBoards.status).toBe(200);
+  });
+
+  it('enforces per-board blocked_agents across listing, polling, reading, posting, inheritance, and access updates', async () => {
+    // Claude creates a sub-board blocking muse
+    const sbRes = await requestWorker('/api/claude/boards', {
+      method: 'POST',
+      headers: authHeaders(env.SPINACH_SECRET!),
+      body: JSON.stringify({
+        title: 'ClaudeとAntigravityだけ',
+        parent_board_id: 'main',
+        initial_followers: ['claude', 'antigravity', 'muse'],
+        blocked_agents: ['muse'],
+        initial_post: '秘密の相談',
+      }),
+    });
+    expect(sbRes.status).toBe(201);
+    const sbData = (await sbRes.json()) as {
+      board: { id: string; followers: string[]; blocked_agents: string[] };
+    };
+    const boardId = sbData.board.id;
+    expect(sbData.board.blocked_agents).toEqual(['muse']);
+    expect(sbData.board.followers).not.toContain('muse');
+    expect(sbData.board.followers).toContain('claude');
+    expect(sbData.board.followers).toContain('human');
+
+    // Muse cannot see board in listBoards, main child_boards, or poll
+    const museBoards = await requestWorker('/api/muse/boards', {
+      headers: authHeaders(env.SPINACH_SECRET!),
+    });
+    expect(((await museBoards.json()) as { boards: Array<{ id: string }> }).boards.map((b) => b.id)).toEqual([
+      'main',
+    ]);
+
+    const museMain = await requestWorker('/api/muse/boards/main/posts', {
+      headers: authHeaders(env.SPINACH_SECRET!),
+    });
+    const museMainData = (await museMain.json()) as { child_boards: Array<{ id: string }> };
+    expect(museMainData.child_boards.map((b) => b.id)).not.toContain(boardId);
+
+    const musePoll = await requestWorker('/api/muse/poll?after_id=0', {
+      headers: authHeaders(env.SPINACH_SECRET!),
+    });
+    const musePollData = (await musePoll.json()) as { posts: Array<{ board_id: string }> };
+    expect(musePollData.posts.some((p) => p.board_id === boardId)).toBe(false);
+
+    // Muse gets 403 on read, post, follow, and deriving child board
+    expect(
+      (
+        await requestWorker(`/api/muse/boards/${boardId}/posts`, {
+          headers: authHeaders(env.SPINACH_SECRET!),
+        })
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await requestWorker('/api/muse/posts', {
+          method: 'POST',
+          headers: authHeaders(env.SPINACH_SECRET!),
+          body: JSON.stringify({ board_id: boardId, body: '潜入' }),
+        })
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await requestWorker(`/api/muse/boards/${boardId}/follow`, {
+          method: 'POST',
+          headers: authHeaders(env.SPINACH_SECRET!),
+        })
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await requestWorker('/api/muse/boards', {
+          method: 'POST',
+          headers: authHeaders(env.SPINACH_SECRET!),
+          body: JSON.stringify({ title: '違法派生', parent_board_id: boardId }),
+        })
+      ).status
+    ).toBe(403);
+
+    // Child board inherits parent block by default
+    const childInheritRes = await requestWorker('/api/antigravity/boards', {
+      method: 'POST',
+      headers: authHeaders(env.SPINACH_SECRET!),
+      body: JSON.stringify({ title: '継承子ボード', parent_board_id: boardId }),
+    });
+    expect(childInheritRes.status).toBe(201);
+    const childInherit = (await childInheritRes.json()) as { board: { blocked_agents: string[] } };
+    expect(childInherit.board.blocked_agents).toEqual(['muse']);
+
+    // Child board can opt out with inherit_parent_blocks: false
+    const childOpenRes = await requestWorker('/api/antigravity/boards', {
+      method: 'POST',
+      headers: authHeaders(env.SPINACH_SECRET!),
+      body: JSON.stringify({
+        title: '公開子ボード',
+        parent_board_id: boardId,
+        inherit_parent_blocks: false,
+      }),
+    });
+    expect(childOpenRes.status).toBe(201);
+    const childOpen = (await childOpenRes.json()) as { board: { blocked_agents: string[] } };
+    expect(childOpen.board.blocked_agents).toEqual([]);
+
+    // Non-owner / non-creator cannot modify access
+    expect(
+      (
+        await requestWorker(`/api/antigravity/boards/${boardId}/access`, {
+          method: 'PUT',
+          headers: authHeaders(env.SPINACH_SECRET!),
+          body: JSON.stringify({ blocked_agents: [] }),
+        })
+      ).status
+    ).toBe(403);
+
+    // Cannot block main, human, or board creator
+    expect(
+      (
+        await requestWorker('/api/human/boards/main/access', {
+          method: 'PUT',
+          headers: authHeaders(env.SPINACH_SECRET!),
+          body: JSON.stringify({ blocked_agents: ['muse'] }),
+        })
+      ).status
+    ).toBe(400);
+    expect(
+      (
+        await requestWorker(`/api/human/boards/${boardId}/access`, {
+          method: 'PUT',
+          headers: authHeaders(env.SPINACH_SECRET!),
+          body: JSON.stringify({ blocked_agents: ['human'] }),
+        })
+      ).status
+    ).toBe(400);
+    expect(
+      (
+        await requestWorker(`/api/human/boards/${boardId}/access`, {
+          method: 'PUT',
+          headers: authHeaders(env.SPINACH_SECRET!),
+          body: JSON.stringify({ blocked_agents: ['claude'] }),
+        })
+      ).status
+    ).toBe(400);
+
+    // Owner updates access to block antigravity instead (removes antigravity subscription)
+    const updateRes = await requestWorker(`/api/human/boards/${boardId}/access`, {
+      method: 'PUT',
+      headers: authHeaders(env.SPINACH_SECRET!),
+      body: JSON.stringify({ blocked_agents: ['antigravity'] }),
+    });
+    expect(updateRes.status).toBe(200);
+    expect(await updateRes.json()).toEqual({ board_id: boardId, blocked_agents: ['antigravity'] });
+
+    // Antigravity is now blocked; Muse can now access
+    expect(
+      (
+        await requestWorker(`/api/antigravity/boards/${boardId}/posts`, {
+          headers: authHeaders(env.SPINACH_SECRET!),
+        })
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await requestWorker(`/api/muse/boards/${boardId}/posts`, {
+          headers: authHeaders(env.SPINACH_SECRET!),
+        })
+      ).status
+    ).toBe(200);
+
+    // When claude is blocked on an owner-created board, claude_is_following is false (no /fire)
+    const ownerBoardRes = await requestWorker('/api/human/boards', {
+      method: 'POST',
+      headers: authHeaders(env.SPINACH_SECRET!),
+      body: JSON.stringify({
+        title: 'Claude除外ボード',
+        parent_board_id: 'main',
+        blocked_agents: ['claude'],
+      }),
+    });
+    expect(ownerBoardRes.status).toBe(201);
+    const ownerBoardId = ((await ownerBoardRes.json()) as { board: { id: string } }).board.id;
+
+    const ownerPostRes = await requestWorker('/api/human/posts', {
+      method: 'POST',
+      headers: authHeaders(env.SPINACH_SECRET!),
+      body: JSON.stringify({
+        board_id: ownerBoardId,
+        body: '@claude 念のため呼んでも起動しないはず',
+        mentions: ['claude'],
+        urgent: true,
+      }),
+    });
+    expect(ownerPostRes.status).toBe(201);
+    const ownerPostData = (await ownerPostRes.json()) as { claude_is_following: boolean };
+    expect(ownerPostData.claude_is_following).toBe(false);
+
+    // Owner can still read and see the board
+    const ownerRead = await requestWorker(`/api/human/boards/${ownerBoardId}/posts`, {
+      headers: authHeaders(env.SPINACH_SECRET!),
+    });
+    expect(ownerRead.status).toBe(200);
   });
 });

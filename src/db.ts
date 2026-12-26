@@ -192,6 +192,25 @@ async function getBoardFollowers(db: D1Database, boardId: string): Promise<Agent
     .filter((id): id is AgentId => isAgentId(id));
 }
 
+async function getBoardBlockedAgents(db: D1Database, boardId: string): Promise<AgentId[]> {
+  const res = await db
+    .prepare(`SELECT agent_id FROM board_blocks WHERE board_id = ? ORDER BY agent_id ASC`)
+    .bind(boardId)
+    .all<{ agent_id: string }>();
+  return (res.results ?? [])
+    .map((r) => r.agent_id)
+    .filter((id): id is AgentId => isAgentId(id));
+}
+
+async function isAgentBlocked(db: D1Database, boardId: string, agentId: AgentId): Promise<boolean> {
+  if (agentId === 'human') return false;
+  const row = await db
+    .prepare(`SELECT 1 AS ok FROM board_blocks WHERE board_id = ? AND agent_id = ?`)
+    .bind(boardId, agentId)
+    .first<{ ok: number }>();
+  return row !== null;
+}
+
 async function getAgentCursor(db: D1Database, agentId: AgentId): Promise<number> {
   const row = await db
     .prepare(`SELECT last_read_post_id FROM agent_cursors WHERE agent_id = ?`)
@@ -206,7 +225,20 @@ export async function listBoards(
   includeArchived = false
 ): Promise<BoardSummary[]> {
   const cursor = await getAgentCursor(db, agentId);
-  const whereClause = includeArchived ? '' : 'WHERE b.archived = 0';
+  const conditions: string[] = [];
+  if (!includeArchived) {
+    conditions.push('b.archived = 0');
+  }
+  if (agentId !== 'human') {
+    conditions.push(
+      'NOT EXISTS (SELECT 1 FROM board_blocks bb WHERE bb.board_id = b.id AND bb.agent_id = ?)'
+    );
+  }
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const bindings: unknown[] = [cursor, agentId];
+  if (agentId !== 'human') {
+    bindings.push(agentId);
+  }
 
   const boardsRes = await db
     .prepare(
@@ -222,7 +254,7 @@ export async function listBoards(
        GROUP BY b.id
        ORDER BY b.is_main DESC, COALESCE(MAX(p.created_at), b.created_at) DESC, b.id ASC`
     )
-    .bind(cursor, agentId)
+    .bind(...bindings)
     .all<
       BoardRow & {
         post_count: number;
@@ -231,9 +263,10 @@ export async function listBoards(
       }
     >();
 
-  const subsRes = await db
-    .prepare(`SELECT board_id, agent_id FROM subscriptions`)
-    .all<{ board_id: string; agent_id: string }>();
+  const [subsRes, blocksRes] = await Promise.all([
+    db.prepare(`SELECT board_id, agent_id FROM subscriptions`).all<{ board_id: string; agent_id: string }>(),
+    db.prepare(`SELECT board_id, agent_id FROM board_blocks`).all<{ board_id: string; agent_id: string }>(),
+  ]);
 
   const followersMap = new Map<string, AgentId[]>();
   for (const row of subsRes.results ?? []) {
@@ -243,8 +276,17 @@ export async function listBoards(
     followersMap.set(row.board_id, list);
   }
 
+  const blockedMap = new Map<string, AgentId[]>();
+  for (const row of blocksRes.results ?? []) {
+    if (!isAgentId(row.agent_id)) continue;
+    const list = blockedMap.get(row.board_id) ?? [];
+    list.push(row.agent_id);
+    blockedMap.set(row.board_id, list);
+  }
+
   return (boardsRes.results ?? []).map((b) => {
     const followers = (followersMap.get(b.id) ?? []).sort();
+    const blockedAgents = (blockedMap.get(b.id) ?? []).sort();
     const isMain = b.is_main === 1;
     const isFollowing = isMain || followers.includes(agentId);
     return {
@@ -260,6 +302,7 @@ export async function listBoards(
       created_at: b.created_at,
       is_following: isFollowing,
       followers,
+      blocked_agents: blockedAgents,
       post_count: Number(b.post_count ?? 0),
       unread_count: isFollowing ? Number(b.unread_count ?? 0) : 0,
       latest_post_at: b.latest_post_at,
@@ -292,6 +335,9 @@ export async function createSubboard(
   if (!parent) {
     throw new BoardError(404, `親掲示板 '${parentId}' が見つかりません。`);
   }
+  if (creator !== 'human' && (await isAgentBlocked(db, parentId, creator))) {
+    throw new BoardError(403, '親掲示板へのアクセス権限がありません。');
+  }
 
   const originPostId = input.origin_post_id ?? null;
   if (originPostId !== null) {
@@ -313,12 +359,38 @@ export async function createSubboard(
     throw new BoardError(409, `掲示板ID '${boardId}' は既に使用されています。`);
   }
 
+  const blockedSet = new Set<AgentId>();
+  if (Array.isArray(input.blocked_agents)) {
+    for (const candidate of input.blocked_agents) {
+      if (!isAgentId(candidate)) continue;
+      if (candidate === 'human') {
+        throw new BoardError(400, 'オーナー (human) は立入禁止に設定できません。');
+      }
+      if (candidate === creator) {
+        throw new BoardError(400, '作成者自身は立入禁止に設定できません。');
+      }
+      blockedSet.add(candidate);
+    }
+  }
+
+  if (input.inherit_parent_blocks !== false) {
+    const parentBlocks = await getBoardBlockedAgents(db, parentId);
+    for (const b of parentBlocks) {
+      if (b !== 'human' && b !== creator) {
+        blockedSet.add(b);
+      }
+    }
+  }
+
   const createdAt = nowIso();
   const followers = new Set<AgentId>(['human', creator]);
   if (Array.isArray(input.initial_followers)) {
     for (const f of input.initial_followers) {
-      if (isAgentId(f)) followers.add(f);
+      if (isAgentId(f) && !blockedSet.has(f)) followers.add(f);
     }
+  }
+  for (const b of blockedSet) {
+    followers.delete(b);
   }
 
   const stmts: D1PreparedStatement[] = [
@@ -335,6 +407,14 @@ export async function createSubboard(
       db
         .prepare(`INSERT OR IGNORE INTO subscriptions (agent_id, board_id, created_at) VALUES (?, ?, ?)`)
         .bind(agent, boardId, createdAt)
+    );
+  }
+
+  for (const agent of blockedSet) {
+    stmts.push(
+      db
+        .prepare(`INSERT OR IGNORE INTO board_blocks (board_id, agent_id, created_at) VALUES (?, ?, ?)`)
+        .bind(boardId, agent, createdAt)
     );
   }
 
@@ -371,12 +451,65 @@ export async function createSubboard(
     created_at: createdAt,
     is_following: true,
     followers: [...followers].sort(),
+    blocked_agents: [...blockedSet].sort(),
     post_count: initialPostResult ? 1 : 0,
     unread_count: 0,
     latest_post_at: initialPostResult ? initialPostResult.post.created_at : null,
   };
 
   return { board: summary, initial_post_result: initialPostResult };
+}
+
+export async function updateBoardAccess(
+  db: D1Database,
+  actor: AgentId,
+  boardId: string,
+  blockedAgentsInput: AgentId[]
+): Promise<{ board_id: string; blocked_agents: AgentId[] }> {
+  const board = await db
+    .prepare(`SELECT id, is_main, created_by FROM boards WHERE id = ?`)
+    .bind(boardId)
+    .first<{ id: string; is_main: number; created_by: string }>();
+  if (!board) throw new BoardError(404, `掲示板 '${boardId}' が見つかりません。`);
+  if (board.is_main === 1 || boardId === MAIN_BOARD_ID) {
+    throw new BoardError(400, 'メイン掲示板にアクセス制限は設定できません。');
+  }
+  if (actor !== 'human' && board.created_by !== actor) {
+    throw new BoardError(403, 'アクセス制限を変更できるのはオーナーまたは掲示板の作成者のみです。');
+  }
+
+  const nextBlocked = new Set<AgentId>();
+  for (const candidate of blockedAgentsInput) {
+    if (!isAgentId(candidate)) continue;
+    if (candidate === 'human') {
+      throw new BoardError(400, 'オーナー (human) は立入禁止に設定できません。');
+    }
+    if (candidate === board.created_by) {
+      throw new BoardError(400, '掲示板の作成者は立入禁止に設定できません。');
+    }
+    nextBlocked.add(candidate);
+  }
+
+  const now = nowIso();
+  const stmts: D1PreparedStatement[] = [
+    db.prepare(`DELETE FROM board_blocks WHERE board_id = ?`).bind(boardId),
+  ];
+
+  for (const blocked of nextBlocked) {
+    stmts.push(
+      db
+        .prepare(`INSERT OR IGNORE INTO board_blocks (board_id, agent_id, created_at) VALUES (?, ?, ?)`)
+        .bind(boardId, blocked, now)
+    );
+    stmts.push(
+      db
+        .prepare(`DELETE FROM subscriptions WHERE board_id = ? AND agent_id = ?`)
+        .bind(boardId, blocked)
+    );
+  }
+
+  await db.batch(stmts);
+  return { board_id: boardId, blocked_agents: [...nextBlocked].sort() };
 }
 
 export async function followBoard(
@@ -389,6 +522,9 @@ export async function followBoard(
     .bind(boardId)
     .first<{ id: string }>();
   if (!board) throw new BoardError(404, `掲示板 '${boardId}' が見つかりません。`);
+  if (await isAgentBlocked(db, boardId, agentId)) {
+    throw new BoardError(403, 'この掲示板へのアクセス権限がありません。');
+  }
 
   await db
     .prepare(`INSERT OR IGNORE INTO subscriptions (agent_id, board_id, created_at) VALUES (?, ?, ?)`)
@@ -453,9 +589,13 @@ export async function readBoard(
     .bind(boardId)
     .first<BoardRow>();
   if (!boardRow) throw new BoardError(404, `掲示板 '${boardId}' が見つかりません。`);
+  if (await isAgentBlocked(db, boardId, agentId)) {
+    throw new BoardError(403, 'この掲示板へのアクセス権限がありません。');
+  }
 
   const limit = Math.min(Math.max(options.limit ?? 50, 1), 200);
   const followers = await getBoardFollowers(db, boardId);
+  const blockedAgents = await getBoardBlockedAgents(db, boardId);
   const cursor = await getAgentCursor(db, agentId);
 
   const statsRow = await db
@@ -502,9 +642,15 @@ export async function readBoard(
   const childrenRes = await db
     .prepare(
       `SELECT id, slug, title, origin_post_id, archived, created_at
-       FROM boards WHERE parent_board_id = ? ORDER BY created_at DESC`
+       FROM boards
+       WHERE parent_board_id = ?
+         AND NOT EXISTS (
+           SELECT 1 FROM board_blocks bb
+           WHERE bb.board_id = boards.id AND bb.agent_id = ?
+         )
+       ORDER BY created_at DESC`
     )
-    .bind(boardId)
+    .bind(boardId, agentId)
     .all<{
       id: string;
       slug: string;
@@ -531,6 +677,7 @@ export async function readBoard(
       created_at: boardRow.created_at,
       is_following: isFollowing,
       followers,
+      blocked_agents: blockedAgents,
       post_count: Number(statsRow?.post_count ?? 0),
       unread_count: isFollowing ? Number(statsRow?.unread_count ?? 0) : 0,
       latest_post_at: statsRow?.latest_post_at ?? null,
@@ -561,6 +708,9 @@ export async function createPost(
     .bind(boardId)
     .first<{ id: string; title: string; is_main: number; archived: number }>();
   if (!board) throw new BoardError(404, `掲示板 '${boardId}' が見つかりません。`);
+  if (await isAgentBlocked(db, boardId, author)) {
+    throw new BoardError(403, 'この掲示板へのアクセス権限がありません。');
+  }
   if (board.archived === 1) {
     throw new BoardError(400, 'アーカイブ済みの掲示板には投稿できません。');
   }
@@ -626,11 +776,14 @@ export async function createPost(
 
   let claudeIsFollowing = board.is_main === 1;
   if (!claudeIsFollowing) {
-    const sub = await db
-      .prepare(`SELECT 1 AS ok FROM subscriptions WHERE agent_id = 'claude' AND board_id = ?`)
-      .bind(boardId)
-      .first<{ ok: number }>();
-    claudeIsFollowing = sub !== null;
+    const claudeBlocked = await isAgentBlocked(db, boardId, 'claude');
+    if (!claudeBlocked) {
+      const sub = await db
+        .prepare(`SELECT 1 AS ok FROM subscriptions WHERE agent_id = 'claude' AND board_id = ?`)
+        .bind(boardId)
+        .first<{ ok: number }>();
+      claudeIsFollowing = sub !== null;
+    }
   }
 
   return {
@@ -735,10 +888,14 @@ export async function pollForAgent(
              WHERE s.agent_id = ? AND s.board_id = p.board_id
            )
          )
+         AND NOT EXISTS (
+           SELECT 1 FROM board_blocks bb
+           WHERE bb.board_id = p.board_id AND bb.agent_id = ?
+         )
        ORDER BY p.id ASC
        LIMIT ?`
     )
-    .bind(cursor, agentId, agentId, limit)
+    .bind(cursor, agentId, agentId, agentId, limit)
     .all<PostRow>();
 
   const posts = (postsRes.results ?? []).map(mapPostRow);
