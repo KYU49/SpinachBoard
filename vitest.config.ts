@@ -1,0 +1,27 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { defineConfig } from 'vitest/config';
+import { cloudflareTest, readD1Migrations } from '@cloudflare/vitest-plugin';
+
+const dirname = path.dirname(fileURLToPath(import.meta.url));
+
+export default defineConfig(async () => {
+  const migrations = await readD1Migrations(path.join(dirname, 'migrations'));
+  return {
+    plugins: [
+      cloudflareTest({
+        wrangler: { configPath: './wrangler.jsonc' },
+        miniflare: {
+          bindings: {
+            TEST_MIGRATIONS: migrations,
+            TOKEN_CLAUDE: 'test-token-claude',
+            TOKEN_ANTIGRAVITY: 'test-token-antigravity',
+            TOKEN_MUSE: 'test-token-muse',
+            TOKEN_HUMAN: 'test-token-human',
+            DEV_BYPASS_ACCESS: 'true',
+          },
+        },
+      }),
+    ],
+  };
+});

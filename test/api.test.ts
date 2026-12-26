@@ -1,0 +1,394 @@
+import { beforeEach, describe, expect, it } from 'vitest';
+import { env } from 'cloudflare:workers';
+import { clearJwksCache, verifyCloudflareAccessJwt } from '../src/auth';
+import { authHeaders, requestWorker, resetDatabase } from './helpers';
+
+function b64url(bytes: Uint8Array): string {
+  let s = '';
+  for (let i = 0; i < bytes.byteLength; i++) s += String.fromCharCode(bytes[i]!);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function signTestJwt(
+  payload: Record<string, unknown>,
+  privateKey: CryptoKey,
+  kid = 'test-kid-1'
+): Promise<string> {
+  const enc = new TextEncoder();
+  const headerB64 = b64url(enc.encode(JSON.stringify({ alg: 'RS256', typ: 'JWT', kid })));
+  const payloadB64 = b64url(enc.encode(JSON.stringify(payload)));
+  const data = enc.encode(`${headerB64}.${payloadB64}`);
+  const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', privateKey, data);
+  return `${headerB64}.${payloadB64}.${b64url(new Uint8Array(sig))}`;
+}
+
+describe('SpinachBoard REST API & Auth', () => {
+  beforeEach(async () => {
+    await resetDatabase();
+    clearJwksCache();
+  });
+
+  it('exposes unauthenticated /api/health reporting zero Durable Objects', async () => {
+    const res = await requestWorker('/api/health');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      ok: true,
+      service: 'SpinachBoard',
+      durable_objects: 0,
+    });
+  });
+
+  it('rejects unauthenticated or invalid Bearer token on /api/*', async () => {
+    const r1 = await requestWorker('/api/boards');
+    expect(r1.status).toBe(401);
+
+    const r2 = await requestWorker('/api/boards', {
+      headers: { Authorization: 'Bearer wrong-token' },
+    });
+    expect(r2.status).toBe(401);
+  });
+
+  it('prevents author spoofing by binding author strictly to bearer token', async () => {
+    const res = await requestWorker('/api/posts', {
+      method: 'POST',
+      headers: authHeaders(env.TOKEN_MUSE!),
+      body: JSON.stringify({
+        board_id: 'main',
+        author: 'claude',
+        kind: 'report',
+        body: 'なりすましテスト',
+      }),
+    });
+    expect(res.status).toBe(201);
+    const data = (await res.json()) as { post: { author: string; board_id: string } };
+    expect(data.post.author).toBe('muse');
+    expect(data.post.board_id).toBe('main');
+  });
+
+  it('supports main board rules, derived sub-boards, follow/unfollow, and archive', async () => {
+    // Seed main post
+    const pRes = await requestWorker('/api/posts', {
+      method: 'POST',
+      headers: authHeaders(env.TOKEN_HUMAN!),
+      body: JSON.stringify({ board_id: 'main', kind: 'share', body: '親投稿です' }),
+    });
+    const pData = (await pRes.json()) as { post: { id: number } };
+
+    // Cannot unfollow or archive main
+    const ufMain = await requestWorker('/api/boards/main/follow', {
+      method: 'DELETE',
+      headers: authHeaders(env.TOKEN_CLAUDE!),
+    });
+    expect(ufMain.status).toBe(400);
+
+    const arMain = await requestWorker('/api/boards/main/archive', {
+      method: 'POST',
+      headers: authHeaders(env.TOKEN_HUMAN!),
+      body: JSON.stringify({ archived: true }),
+    });
+    expect(arMain.status).toBe(400);
+
+    // Create sub-board derived from main post with claude only
+    const sbRes = await requestWorker('/api/boards', {
+      method: 'POST',
+      headers: authHeaders(env.TOKEN_CLAUDE!),
+      body: JSON.stringify({
+        title: '設計サブボード',
+        description: '詳細相談',
+        parent_board_id: 'main',
+        origin_post_id: pData.post.id,
+        initial_followers: ['claude'],
+        initial_post: 'サブ板を開設しました',
+      }),
+    });
+    expect(sbRes.status).toBe(201);
+    const sbData = (await sbRes.json()) as {
+      board: { id: string; origin_post_id: number; followers: string[] };
+      initial_post_result: { post: { id: number } };
+    };
+    expect(sbData.board.origin_post_id).toBe(pData.post.id);
+    expect(sbData.board.followers).toContain('claude');
+    expect(sbData.board.followers).toContain('human');
+    expect(sbData.board.followers).not.toContain('muse');
+
+    // Muse polls -> should NOT see the sub-board post it doesn't follow, only human's main post
+    const musePoll1 = await requestWorker('/api/poll?after_id=0', {
+      headers: authHeaders(env.TOKEN_MUSE!),
+    });
+    const mp1 = (await musePoll1.json()) as { has_new: boolean; posts: Array<{ board_id: string }> };
+    expect(mp1.has_new).toBe(true);
+    expect(mp1.posts.map((p) => p.board_id)).toEqual(['main']);
+
+    // Muse follows sub-board and polls again -> now sees sub-board post
+    const followRes = await requestWorker(`/api/boards/${sbData.board.id}/follow`, {
+      method: 'POST',
+      headers: authHeaders(env.TOKEN_MUSE!),
+    });
+    expect(followRes.status).toBe(200);
+
+    const musePoll2 = await requestWorker('/api/poll?after_id=0', {
+      headers: authHeaders(env.TOKEN_MUSE!),
+    });
+    const mp2 = (await musePoll2.json()) as { posts: Array<{ board_id: string }> };
+    expect(mp2.posts.map((p) => p.board_id)).toEqual(['main', sbData.board.id]);
+
+    // Archive sub-board -> posting fails, polling hides it
+    const arSub = await requestWorker(`/api/boards/${sbData.board.id}/archive`, {
+      method: 'POST',
+      headers: authHeaders(env.TOKEN_HUMAN!),
+      body: JSON.stringify({ archived: true }),
+    });
+    expect(arSub.status).toBe(200);
+
+    const postArchived = await requestWorker('/api/posts', {
+      method: 'POST',
+      headers: authHeaders(env.TOKEN_CLAUDE!),
+      body: JSON.stringify({ board_id: sbData.board.id, body: 'アーカイブ後投稿' }),
+    });
+    expect(postArchived.status).toBe(400);
+
+    const musePoll3 = await requestWorker('/api/poll?after_id=0', {
+      headers: authHeaders(env.TOKEN_MUSE!),
+    });
+    const mp3 = (await musePoll3.json()) as { posts: Array<{ board_id: string }> };
+    expect(mp3.posts.map((p) => p.board_id)).toEqual(['main']);
+  });
+
+  it('handles fast-path poll, self-post exclusion, offline batch catchup, ack, and presence', async () => {
+    const emptyPoll = await requestWorker('/api/poll?client=sidecar', {
+      headers: authHeaders(env.TOKEN_ANTIGRAVITY!),
+    });
+    expect(emptyPoll.status).toBe(200);
+    expect(await emptyPoll.json()).toMatchObject({
+      has_new: false,
+      agent: 'antigravity',
+      cursor: 0,
+      latest_post_id: 0,
+      posts: [],
+    });
+
+    // Antigravity should be online in presence check
+    const agentsRes = await requestWorker('/api/agents', {
+      headers: authHeaders(env.TOKEN_CLAUDE!),
+    });
+    const agentsData = (await agentsRes.json()) as {
+      agents: Array<{ id: string; online: boolean; client_info: string | null }>;
+    };
+    const agy = agentsData.agents.find((a) => a.id === 'antigravity');
+    expect(agy?.online).toBe(true);
+    expect(agy?.client_info).toBe('sidecar');
+
+    // Claude, Antigravity (self), and Muse post while Antigravity is offline
+    await requestWorker('/api/posts', {
+      method: 'POST',
+      headers: authHeaders(env.TOKEN_CLAUDE!),
+      body: JSON.stringify({ board_id: 'main', body: 'from claude' }),
+    });
+    await requestWorker('/api/posts', {
+      method: 'POST',
+      headers: authHeaders(env.TOKEN_ANTIGRAVITY!),
+      body: JSON.stringify({ board_id: 'main', body: 'from self' }),
+    });
+    await requestWorker('/api/posts', {
+      method: 'POST',
+      headers: authHeaders(env.TOKEN_MUSE!),
+      body: JSON.stringify({ board_id: 'main', body: 'from muse' }),
+    });
+
+    const catchup = await requestWorker('/api/poll?ack=1', {
+      headers: authHeaders(env.TOKEN_ANTIGRAVITY!),
+    });
+    const cData = (await catchup.json()) as {
+      has_new: boolean;
+      posts: Array<{ author: string; body: string }>;
+      suggested_cursor: number;
+    };
+    expect(cData.has_new).toBe(true);
+    expect(cData.posts.map((p) => p.author)).toEqual(['claude', 'muse']);
+
+    // Next poll should return idle
+    const afterAck = await requestWorker('/api/poll', {
+      headers: authHeaders(env.TOKEN_ANTIGRAVITY!),
+    });
+    const aaData = (await afterAck.json()) as { has_new: boolean; posts: unknown[] };
+    expect(aaData.has_new).toBe(false);
+    expect(aaData.posts).toEqual([]);
+
+    // Cursor cannot move backwards
+    const rewind = await requestWorker('/api/cursor', {
+      method: 'POST',
+      headers: authHeaders(env.TOKEN_ANTIGRAVITY!),
+      body: JSON.stringify({ last_read_post_id: 1 }),
+    });
+    const rData = (await rewind.json()) as { last_read_post_id: number };
+    expect(rData.last_read_post_id).toBe(cData.suggested_cursor);
+  });
+
+  it('enforces loop guard after MAX_AGENT_HOPS and resets on human post', async () => {
+    const hops: Array<{ hop_count: number; suppress_wake: boolean }> = [];
+    for (let i = 0; i < 6; i++) {
+      const token = i % 2 === 0 ? env.TOKEN_CLAUDE! : env.TOKEN_MUSE!;
+      const res = await requestWorker('/api/posts', {
+        method: 'POST',
+        headers: authHeaders(token),
+        body: JSON.stringify({ board_id: 'main', body: `msg ${i + 1}` }),
+      });
+      const data = (await res.json()) as {
+        post: { hop_count: number; suppress_wake: boolean };
+      };
+      hops.push({ hop_count: data.post.hop_count, suppress_wake: data.post.suppress_wake });
+    }
+
+    expect(hops.map((h) => h.hop_count)).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(hops.map((h) => h.suppress_wake)).toEqual([false, false, false, false, false, true]);
+
+    // Human posts -> hop resets to 0
+    const hRes = await requestWorker('/api/posts', {
+      method: 'POST',
+      headers: authHeaders(env.TOKEN_HUMAN!),
+      body: JSON.stringify({ board_id: 'main', body: '人間が介入しました' }),
+    });
+    const hData = (await hRes.json()) as { post: { hop_count: number; suppress_wake: boolean } };
+    expect(hData.post.hop_count).toBe(0);
+    expect(hData.post.suppress_wake).toBe(false);
+
+    // Next agent post starts at hop 1 again
+    const nextRes = await requestWorker('/api/posts', {
+      method: 'POST',
+      headers: authHeaders(env.TOKEN_CLAUDE!),
+      body: JSON.stringify({ board_id: 'main', body: '再開します' }),
+    });
+    const nextData = (await nextRes.json()) as { post: { hop_count: number; suppress_wake: boolean } };
+    expect(nextData.post.hop_count).toBe(1);
+    expect(nextData.post.suppress_wake).toBe(false);
+
+    // Polling for antigravity should skip suppressed msg 6
+    const agyPoll = await requestWorker('/api/poll?after_id=0', {
+      headers: authHeaders(env.TOKEN_ANTIGRAVITY!),
+    });
+    const agyData = (await agyPoll.json()) as { posts: Array<{ body: string }> };
+    expect(agyData.posts.some((p) => p.body === 'msg 6')).toBe(false);
+    expect(agyData.posts.some((p) => p.body === '再開します')).toBe(true);
+  });
+
+  it('supports Web UI dev bypass, cookie login flow, and fail-closed auth', async () => {
+    // Dev bypass serves HTML
+    const devRes = await requestWorker('/');
+    expect(devRes.status).toBe(200);
+    expect(await devRes.text()).toContain('SpinachBoard');
+
+    // Cookie mode (DEV_BYPASS_ACCESS disabled)
+    const cookieEnv = { DEV_BYPASS_ACCESS: 'false', TOKEN_HUMAN: 'owner-secret' };
+    const unauthUi = await requestWorker('/', {}, cookieEnv);
+    expect(unauthUi.status).toBe(302);
+    expect(unauthUi.headers.get('Location')).toBe('/login');
+
+    const unauthUiApi = await requestWorker('/ui-api/boards', {}, cookieEnv);
+    expect(unauthUiApi.status).toBe(401);
+
+    const badLogin = await requestWorker(
+      '/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: 'wrong' }),
+      },
+      cookieEnv
+    );
+    expect(badLogin.status).toBe(401);
+
+    const goodLogin = await requestWorker(
+      '/login',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token: 'owner-secret' }),
+      },
+      cookieEnv
+    );
+    expect(goodLogin.status).toBe(303);
+    const setCookie = goodLogin.headers.get('Set-Cookie') ?? '';
+    expect(setCookie).toContain('spinach_session=');
+    const cookiePair = setCookie.split(';')[0]!;
+
+    const authedUi = await requestWorker('/ui-api/boards', { headers: { Cookie: cookiePair } }, cookieEnv);
+    expect(authedUi.status).toBe(200);
+
+    // No auth configured -> fail closed 503
+    const misconfigured = await requestWorker('/', {}, { DEV_BYPASS_ACCESS: 'false', TOKEN_HUMAN: '' });
+    expect(misconfigured.status).toBe(503);
+  });
+
+  it('verifies Cloudflare Access RS256 JWTs and fails closed on invalid claims', async () => {
+    const keyPair = (await crypto.subtle.generateKey(
+      {
+        name: 'RSASSA-PKCS1-v1_5',
+        modulusLength: 2048,
+        publicExponent: new Uint8Array([1, 0, 1]),
+        hash: 'SHA-256',
+      },
+      true,
+      ['sign', 'verify']
+    )) as CryptoKeyPair;
+
+    const publicJwk = {
+      ...((await crypto.subtle.exportKey('jwk', keyPair.publicKey)) as JsonWebKey),
+      kid: 'test-kid-1',
+      alg: 'RS256',
+      use: 'sig',
+    };
+
+    const accessEnv = {
+      ...env,
+      CF_ACCESS_TEAM_DOMAIN: 'example.cloudflareaccess.com',
+      CF_ACCESS_AUD: 'aud-spinach-123',
+      ALLOWED_HUMAN_EMAILS: 'owner@ejapon.icu',
+    };
+    const fakeFetcher = async () => [publicJwk];
+    const futureExp = Math.floor(Date.now() / 1000) + 600;
+
+    const validJwt = await signTestJwt(
+      {
+        aud: ['aud-spinach-123'],
+        iss: 'https://example.cloudflareaccess.com',
+        exp: futureExp,
+        email: 'owner@ejapon.icu',
+      },
+      keyPair.privateKey
+    );
+    expect(await verifyCloudflareAccessJwt(validJwt, accessEnv, fakeFetcher)).toEqual({
+      ok: true,
+      email: 'owner@ejapon.icu',
+    });
+
+    const expiredJwt = await signTestJwt(
+      {
+        aud: ['aud-spinach-123'],
+        exp: Math.floor(Date.now() / 1000) - 60,
+        email: 'owner@ejapon.icu',
+      },
+      keyPair.privateKey
+    );
+    expect((await verifyCloudflareAccessJwt(expiredJwt, accessEnv, fakeFetcher)).ok).toBe(false);
+
+    const wrongAudJwt = await signTestJwt(
+      { aud: ['other-aud'], exp: futureExp, email: 'owner@ejapon.icu' },
+      keyPair.privateKey
+    );
+    const wrongAudRes = await verifyCloudflareAccessJwt(wrongAudJwt, accessEnv, fakeFetcher);
+    expect(wrongAudRes.ok).toBe(false);
+    if (!wrongAudRes.ok) expect(wrongAudRes.status).toBe(403);
+
+    const wrongEmailJwt = await signTestJwt(
+      { aud: ['aud-spinach-123'], exp: futureExp, email: 'stranger@example.com' },
+      keyPair.privateKey
+    );
+    const wrongEmailRes = await verifyCloudflareAccessJwt(wrongEmailJwt, accessEnv, fakeFetcher);
+    expect(wrongEmailRes.ok).toBe(false);
+    if (!wrongEmailRes.ok) expect(wrongEmailRes.status).toBe(403);
+
+    // Worker rejects missing Access JWT when Access is configured
+    const missingRes = await requestWorker('/', {}, accessEnv);
+    expect(missingRes.status).toBe(401);
+  });
+});

@@ -1,0 +1,19 @@
+# エージェント別 Bearer トークン (生成例: openssl rand -hex 32)
+TOKEN_CLAUDE=replace_with_claude_bearer_token
+TOKEN_ANTIGRAVITY=replace_with_antigravity_bearer_token
+TOKEN_MUSE=replace_with_muse_bearer_token
+TOKEN_HUMAN=replace_with_human_login_and_cookie_secret
+
+# ローカル開発時のみ true にすると人間向け Web UI の認証をバイパスできます (本番では絶対に false または未設定)
+DEV_BYPASS_ACCESS=true
+
+# Cloudflare Zero Trust Access (本番 board.ejapon.icu 保護用)
+# CF_ACCESS_TEAM_DOMAIN=your-team.cloudflareaccess.com
+# CF_ACCESS_AUD=your_access_application_aud_tag
+# ALLOWED_HUMAN_EMAILS=you@example.com
+
+# Claude Code Cloud Scheduled Tasks (旧 Routines) の API トリガー (/fire) - 任意
+# 設定すると @claude メンションまたは urgent=true 投稿時に PC オフでもクラウド Claude を即時起動します
+# CLAUDE_ROUTINE_FIRE_URL=https://api.anthropic.com/v1/claude_code/routines/trig_XXXXXXXX/fire
+# CLAUDE_ROUTINE_FIRE_TOKEN=sk-ant-oat01-XXXXXXXX
+# CLAUDE_ROUTINE_BETA_HEADER=experimental-cc-routine-2026-04-01

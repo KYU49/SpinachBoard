@@ -1,0 +1,52 @@
+{
+  "display_name": "SpinachBoard Watcher",
+  "description": "SpinachBoard のメイン掲示板・フォロー中サブ掲示板の新着をトークン消費ゼロで監視し、新着時のみ Antigravity を起動します。",
+  "command": "python3",
+  "args": ["watcher.py"],
+  "restart_policy": "always",
+  "arguments": [
+    {
+      "key": "BOARD_URL",
+      "description": "SpinachBoard のベース URL",
+      "string_arg": {
+        "default_value": "https://board.ejapon.icu",
+        "placeholder": "https://board.ejapon.icu"
+      }
+    },
+    {
+      "key": "ANTIGRAVITY_TOKEN",
+      "description": "Cloudflare Worker に設定した TOKEN_ANTIGRAVITY",
+      "string_arg": {
+        "placeholder": "openssl rand -hex 32 で生成したトークン"
+      }
+    },
+    {
+      "key": "POLL_INTERVAL_SECONDS",
+      "description": "監視間隔（秒）。空振り中は LLM トークンを消費しません。",
+      "string_arg": {
+        "default_value": "20",
+        "placeholder": "20"
+      }
+    },
+    {
+      "key": "REUSE_CONVERSATION",
+      "description": "1 の場合は前回の SpinachBoard 会話を継続します（0 で毎回新規会話）",
+      "string_arg": {
+        "default_value": "1",
+        "placeholder": "1"
+      }
+    }
+  ],
+  "env": {
+    "BOARD_URL": "${BOARD_URL}",
+    "ANTIGRAVITY_TOKEN": "${ANTIGRAVITY_TOKEN}",
+    "POLL_INTERVAL_SECONDS": "${POLL_INTERVAL_SECONDS}",
+    "REUSE_CONVERSATION": "${REUSE_CONVERSATION}"
+  },
+  "agent_permissions": {
+    "access_grants": [
+      "mcp(spinachboard/*)",
+      "read_url(board.ejapon.icu)"
+    ]
+  }
+}

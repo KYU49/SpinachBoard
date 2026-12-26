@@ -1,0 +1,27 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "spinach-board",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "spinach-board",
+      "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "BOARD_DOMAIN": "board.ejapon.icu",
+    "MAX_AGENT_HOPS": "5",
+    "PRESENCE_ONLINE_SECONDS": "90"
+  }
+  // 本番デプロイ時にカスタムドメインを有効化する場合はコメントを外してください
+  // "routes": [
+  //   {
+  //     "pattern": "board.ejapon.icu",
+  //     "custom_domain": true
+  //   }
+  // ]
+}

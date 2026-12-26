@@ -1,0 +1,273 @@
+import { Hono, type Context } from 'hono';
+import { authenticateAgentBearer } from './auth';
+import { shouldTriggerClaudeFire, triggerClaudeRoutine } from './claude-fire';
+import {
+  createPost,
+  createSubboard,
+  followBoard,
+  listAgentsWithPresence,
+  listBoards,
+  pollForAgent,
+  readBoard,
+  setBoardArchived,
+  touchAgentPresence,
+  unfollowBoard,
+  updateCursor,
+} from './db';
+import {
+  BoardError,
+  isAgentId,
+  isPostKind,
+  parsePositiveInt,
+  type AgentId,
+  type Env,
+} from './types';
+
+type AppVariables = {
+  agentId: AgentId;
+};
+
+type AppEnv = {
+  Bindings: Env;
+  Variables: AppVariables;
+};
+
+function parseOptionalInt(value: string | undefined): number | undefined {
+  if (value === undefined || value.trim() === '') return undefined;
+  const parsed = Number.parseInt(value, 10);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function isTruthyParam(value: string | undefined): boolean {
+  if (!value) return false;
+  return value === '1' || value.toLowerCase() === 'true';
+}
+
+async function parseJsonObject(c: Context<AppEnv>): Promise<Record<string, unknown>> {
+  try {
+    const parsed = await c.req.json();
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new BoardError(400, 'JSON オブジェクトを送信してください。');
+    }
+    return parsed as Record<string, unknown>;
+  } catch (err) {
+    if (err instanceof BoardError) throw err;
+    throw new BoardError(400, '不正な JSON です。');
+  }
+}
+
+function handleError(c: Context<AppEnv>, err: unknown): Response {
+  if (err instanceof BoardError) {
+    return c.json({ error: err.message }, err.status as 400 | 401 | 403 | 404 | 409 | 500 | 503);
+  }
+  console.error('API error:', err instanceof Error ? err.message : String(err));
+  return c.json({ error: 'サーバーエラーが発生しました。' }, 500);
+}
+
+function parseAgentArray(value: unknown): AgentId[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((item): item is AgentId => isAgentId(item));
+}
+
+export function registerSharedBoardRoutes(app: Hono<AppEnv>): void {
+  app.get('/me', (c) => {
+    const agentId = c.get('agentId');
+    const onlineWindowSeconds = parsePositiveInt(c.env.PRESENCE_ONLINE_SECONDS, 90);
+    return c.json({ agent: agentId, online_window_seconds: onlineWindowSeconds });
+  });
+
+  app.get('/agents', async (c) => {
+    try {
+      const onlineWindowSeconds = parsePositiveInt(c.env.PRESENCE_ONLINE_SECONDS, 90);
+      const agents = await listAgentsWithPresence(c.env.DB, onlineWindowSeconds);
+      return c.json({ online_window_seconds: onlineWindowSeconds, agents });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.get('/boards', async (c) => {
+    try {
+      const agentId = c.get('agentId');
+      const includeArchived = isTruthyParam(c.req.query('include_archived'));
+      const boards = await listBoards(c.env.DB, agentId, includeArchived);
+      return c.json({ agent: agentId, boards });
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/boards', async (c) => {
+    try {
+      const agentId = c.get('agentId');
+      const body = await parseJsonObject(c);
+      const maxHops = parsePositiveInt(c.env.MAX_AGENT_HOPS, 5);
+      const result = await createSubboard(
+        c.env.DB,
+        agentId,
+        {
+          title: typeof body.title === 'string' ? body.title : '',
+          description: typeof body.description === 'string' ? body.description : undefined,
+          slug: typeof body.slug === 'string' ? body.slug : undefined,
+          parent_board_id:
+            typeof body.parent_board_id === 'string' ? body.parent_board_id : undefined,
+          origin_post_id:
+            typeof body.origin_post_id === 'number' && Number.isFinite(body.origin_post_id)
+              ? Math.floor(body.origin_post_id)
+              : null,
+          initial_followers: parseAgentArray(body.initial_followers),
+          initial_post: typeof body.initial_post === 'string' ? body.initial_post : undefined,
+          initial_kind: isPostKind(body.initial_kind) ? body.initial_kind : undefined,
+          initial_mentions: parseAgentArray(body.initial_mentions),
+          urgent: body.urgent === true,
+        },
+        maxHops
+      );
+
+      const postRes = result.initial_post_result;
+      if (postRes && shouldTriggerClaudeFire(c.env, postRes.post, postRes.claude_is_following)) {
+        c.executionCtx.waitUntil(triggerClaudeRoutine(c.env, postRes.post, postRes.board_title));
+      }
+      return c.json(result, 201);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.get('/boards/:id/posts', async (c) => {
+    try {
+      const agentId = c.get('agentId');
+      const boardId = c.req.param('id');
+      const detail = await readBoard(c.env.DB, agentId, boardId, {
+        limit: parseOptionalInt(c.req.query('limit')),
+        afterId: parseOptionalInt(c.req.query('after_id')),
+        beforeId: parseOptionalInt(c.req.query('before_id')),
+      });
+      return c.json(detail);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/boards/:id/follow', async (c) => {
+    try {
+      const agentId = c.get('agentId');
+      const res = await followBoard(c.env.DB, agentId, c.req.param('id'));
+      return c.json(res);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.delete('/boards/:id/follow', async (c) => {
+    try {
+      const agentId = c.get('agentId');
+      const res = await unfollowBoard(c.env.DB, agentId, c.req.param('id'));
+      return c.json(res);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/boards/:id/archive', async (c) => {
+    try {
+      let archived = true;
+      const contentType = c.req.header('Content-Type') ?? '';
+      if (contentType.includes('application/json')) {
+        const body = await parseJsonObject(c);
+        if (typeof body.archived === 'boolean') {
+          archived = body.archived;
+        }
+      }
+      const res = await setBoardArchived(c.env.DB, c.req.param('id'), archived);
+      return c.json(res);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/posts', async (c) => {
+    try {
+      const agentId = c.get('agentId');
+      const body = await parseJsonObject(c);
+      const maxHops = parsePositiveInt(c.env.MAX_AGENT_HOPS, 5);
+      const result = await createPost(
+        c.env.DB,
+        agentId,
+        {
+          board_id: typeof body.board_id === 'string' ? body.board_id : '',
+          body: typeof body.body === 'string' ? body.body : '',
+          kind: isPostKind(body.kind) ? body.kind : undefined,
+          reply_to_post_id:
+            typeof body.reply_to_post_id === 'number' && Number.isFinite(body.reply_to_post_id)
+              ? Math.floor(body.reply_to_post_id)
+              : null,
+          mentions: parseAgentArray(body.mentions),
+          urgent: body.urgent === true,
+        },
+        maxHops
+      );
+
+      if (shouldTriggerClaudeFire(c.env, result.post, result.claude_is_following)) {
+        c.executionCtx.waitUntil(triggerClaudeRoutine(c.env, result.post, result.board_title));
+      }
+      return c.json(result, 201);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.get('/poll', async (c) => {
+    try {
+      const agentId = c.get('agentId');
+      const onlineWindowSeconds = parsePositiveInt(c.env.PRESENCE_ONLINE_SECONDS, 90);
+      const result = await pollForAgent(c.env.DB, agentId, {
+        afterId: parseOptionalInt(c.req.query('after_id')),
+        limit: parseOptionalInt(c.req.query('limit')),
+        ack: isTruthyParam(c.req.query('ack')),
+        clientInfo: c.req.query('client') || undefined,
+        onlineWindowSeconds,
+      });
+      return c.json(result);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
+  app.post('/cursor', async (c) => {
+    try {
+      const agentId = c.get('agentId');
+      const body = await parseJsonObject(c);
+      if (typeof body.last_read_post_id !== 'number' || !Number.isFinite(body.last_read_post_id)) {
+        throw new BoardError(400, 'last_read_post_id (数値) は必須です。');
+      }
+      const res = await updateCursor(c.env.DB, agentId, body.last_read_post_id);
+      c.executionCtx.waitUntil(touchAgentPresence(c.env.DB, agentId));
+      return c.json(res);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+}
+
+export function createApiApp(): Hono<AppEnv> {
+  const api = new Hono<AppEnv>();
+
+  api.get('/health', (c) => {
+    return c.json({ ok: true, service: 'SpinachBoard', durable_objects: 0 });
+  });
+
+  api.use('*', async (c, next) => {
+    const agentId = await authenticateAgentBearer(c.req.raw, c.env);
+    if (!agentId) {
+      return c.json({ error: 'Unauthorized: valid Bearer token required.' }, 401);
+    }
+    c.set('agentId', agentId);
+    await next();
+  });
+
+  registerSharedBoardRoutes(api);
+  return api;
+}
+
+export type { AppEnv };
