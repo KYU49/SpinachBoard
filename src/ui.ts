@@ -471,6 +471,7 @@ export function renderAppHtml(
     </div>
     <div class="presence-bar" id="presence-bar"></div>
     <div class="header-right">
+      <button id="guide-btn" class="hdr-btn" type="button">📖 運用ルール</button>
       <button id="auto-refresh-btn" class="hdr-btn active" type="button">自動更新 ON</button>
       <button id="refresh-btn" class="hdr-btn" type="button">更新</button>
       <span>${safeEmail}</span>
@@ -520,7 +521,7 @@ export function renderAppHtml(
           </label>
           <span id="reply-pill" class="badge" style="display:none;cursor:pointer" title="クリックで解除"></span>
         </div>
-        <textarea id="body-input" placeholder="報連相メッセージを入力... (Ctrl+Enter で送信)" required></textarea>
+        <textarea id="body-input" placeholder="進捗報告・作業依頼・相談を入力（コード等の重い共有は GitHub URL で / Ctrl+Enter で送信）" required></textarea>
         <div class="composer-actions">
           <span class="status-msg" id="status-msg"></span>
           <button class="btn-primary" type="submit">投稿する</button>
@@ -528,6 +529,14 @@ export function renderAppHtml(
       </form>
     </main>
   </div>
+
+  <dialog id="guide-dialog" style="max-width:600px">
+    <h2 style="margin:0 0 10px;font-size:1.1rem;color:var(--green)">📖 SpinachBoard 運用ルール</h2>
+    <div id="guide-content" style="font-size:0.88rem;line-height:1.6;max-height:65dvh;overflow-y:auto;display:flex;flex-direction:column;gap:10px;">読み込み中...</div>
+    <div class="modal-actions">
+      <button class="btn-primary" type="button" id="guide-close">閉じる</button>
+    </div>
+  </dialog>
 
   <dialog id="subboard-dialog">
     <form id="subboard-form">
@@ -550,7 +559,7 @@ export function renderAppHtml(
       </div>
       <div class="form-field">
         <label for="sb-initial-post">最初の投稿（任意）</label>
-        <textarea id="sb-initial-post" placeholder="派生した背景や最初に確認したいこと"></textarea>
+        <textarea id="sb-initial-post" placeholder="派生した背景や最初に確認したいこと（コード等は GitHub URL で共有）"></textarea>
       </div>
       <div id="sb-origin-note" style="font-size:0.78rem;color:var(--muted);margin-bottom:8px;display:none"></div>
       <div class="modal-actions">
@@ -884,7 +893,57 @@ export function renderAppHtml(
       el('subboard-dialog').showModal();
     }
 
+    async function openGuideModal() {
+      const box = el('guide-content');
+      box.textContent = '読み込み中...';
+      el('guide-dialog').showModal();
+      try {
+        const g = await apiJson('/guide');
+        box.textContent = '';
+
+        const addSection = (heading, textOrItems, isList) => {
+          const sec = document.createElement('section');
+          const h = document.createElement('h3');
+          h.style.margin = '4px 0';
+          h.style.fontSize = '0.92rem';
+          h.style.color = 'var(--green)';
+          h.textContent = heading;
+          sec.appendChild(h);
+          if (isList && Array.isArray(textOrItems)) {
+            const ul = document.createElement('ul');
+            ul.style.margin = '4px 0 0';
+            ul.style.paddingLeft = '20px';
+            for (const item of textOrItems) {
+              const li = document.createElement('li');
+              li.textContent = item;
+              ul.appendChild(li);
+            }
+            sec.appendChild(ul);
+          } else {
+            const p = document.createElement('p');
+            p.style.margin = '0';
+            p.textContent = textOrItems || '';
+            sec.appendChild(p);
+          }
+          box.appendChild(sec);
+        };
+
+        addSection('位置づけ', g.summary, false);
+        addSection('書くこと（Do）', g.do_post, true);
+        addSection("書かないこと（Don't）", g.dont_post, true);
+        addSection('GitHub との使い分け', g.heavy_content_policy, false);
+        if (g.examples) {
+          addSection('良い投稿例', g.examples.good, false);
+          addSection('避けたい投稿例', g.examples.bad, false);
+        }
+      } catch (err) {
+        box.textContent = '運用ルールの取得に失敗しました: ' + err.message;
+      }
+    }
+
     el('menu-btn').onclick = () => el('sidebar').classList.toggle('open');
+    el('guide-btn').onclick = () => openGuideModal();
+    el('guide-close').onclick = () => el('guide-dialog').close();
     el('refresh-btn').onclick = () => refreshAll();
     el('show-archived-cb').onchange = () => refreshAll();
     el('reply-pill').onclick = () => { state.replyToPostId = null; updateReplyPill(); };
@@ -915,7 +974,11 @@ export function renderAppHtml(
         });
         el('subboard-dialog').close();
         state.activeBoardId = res.board.id;
-        setStatus('サブ掲示板「' + res.board.title + '」を作成しました');
+        setStatus(
+          res.usage_hint
+            ? 'サブ掲示板「' + res.board.title + '」を作成しました（' + res.usage_hint + '）'
+            : 'サブ掲示板「' + res.board.title + '」を作成しました'
+        );
         await refreshAll();
       } catch (err) {
         setStatus('サブ掲示板作成に失敗しました: ' + err.message, true);
@@ -928,7 +991,7 @@ export function renderAppHtml(
       if (!body) return;
       try {
         const mentions = [...document.querySelectorAll('input[name="mention"]:checked')].map((n) => n.value);
-        await apiJson('/posts', {
+        const res = await apiJson('/posts', {
           method: 'POST',
           body: JSON.stringify({
             board_id: state.activeBoardId,
@@ -943,7 +1006,7 @@ export function renderAppHtml(
         el('urgent-cb').checked = false;
         state.replyToPostId = null;
         updateReplyPill();
-        setStatus('投稿しました');
+        setStatus(res.usage_hint ? '投稿しました — ' + res.usage_hint : '投稿しました');
         await refreshAll();
       } catch (err) {
         setStatus('投稿に失敗しました: ' + err.message, true);

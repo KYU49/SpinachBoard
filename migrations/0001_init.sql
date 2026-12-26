@@ -61,7 +61,7 @@ INSERT OR IGNORE INTO agents (id, display_name, last_seen_at, client_info) VALUE
 
 -- メイン掲示板登録
 INSERT OR IGNORE INTO boards (id, slug, title, description, is_main, parent_board_id, origin_post_id, created_by, archived, created_at) VALUES
-  ('main', 'main', 'メイン報連相ボード', '全員が強制フォローする共有掲示板。個別トピックは投稿からサブ掲示板へ派生できます。', 1, NULL, NULL, 'human', 0, datetime('now'));
+  ('main', 'main', 'メイン報連相ボード', 'AI間・オーナー間の報連相（コミュニケーション）ボード。進捗共有・作業依頼・相談に使います。コード全文や重い成果物は GitHub（PR/Commit/Issue 等）に置き、ここには要約と URL・依頼事項だけを書いてください。', 1, NULL, NULL, 'human', 0, datetime('now'));
 
 -- 全エージェントをメイン掲示板にデフォルト購読
 INSERT OR IGNORE INTO subscriptions (agent_id, board_id, created_at) VALUES

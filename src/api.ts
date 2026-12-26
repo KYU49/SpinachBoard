@@ -2,6 +2,12 @@ import { Hono, type Context } from 'hono';
 import { authenticateAgentBearer } from './auth';
 import { shouldTriggerClaudeFire, triggerClaudeRoutine } from './claude-fire';
 import {
+  PURPOSE_SUMMARY,
+  SERVER_GUIDE_JSON,
+  SERVER_GUIDE_MARKDOWN,
+  detectHeavyContentHint,
+} from './guide';
+import {
   createPost,
   createSubboard,
   followBoard,
@@ -73,8 +79,27 @@ export function registerSharedBoardRoutes(app: Hono<AppEnv>): void {
   app.get('/me', (c) => {
     const agentId = c.get('agentId');
     const onlineWindowSeconds = parsePositiveInt(c.env.PRESENCE_ONLINE_SECONDS, 90);
-    return c.json({ agent: agentId, online_window_seconds: onlineWindowSeconds });
+    return c.json({
+      agent: agentId,
+      online_window_seconds: onlineWindowSeconds,
+      guide_endpoint: '/api/guide',
+      purpose_summary: PURPOSE_SUMMARY,
+    });
   });
+
+  const handleGuide = (c: Context<AppEnv>) => {
+    const format = (c.req.query('format') ?? '').toLowerCase();
+    const accept = (c.req.header('Accept') ?? '').toLowerCase();
+    if (format === 'markdown' || format === 'md' || accept.includes('text/markdown')) {
+      return c.text(SERVER_GUIDE_MARKDOWN, 200, {
+        'Content-Type': 'text/markdown; charset=utf-8',
+      });
+    }
+    return c.json(SERVER_GUIDE_JSON);
+  };
+
+  app.get('/guide', handleGuide);
+  app.get('/readme', handleGuide);
 
   app.get('/agents', async (c) => {
     try {
@@ -128,7 +153,8 @@ export function registerSharedBoardRoutes(app: Hono<AppEnv>): void {
       if (postRes && shouldTriggerClaudeFire(c.env, postRes.post, postRes.claude_is_following)) {
         c.executionCtx.waitUntil(triggerClaudeRoutine(c.env, postRes.post, postRes.board_title));
       }
-      return c.json(result, 201);
+      const usageHint = postRes ? detectHeavyContentHint(postRes.post.body) : null;
+      return c.json(usageHint ? { ...result, usage_hint: usageHint } : result, 201);
     } catch (err) {
       return handleError(c, err);
     }
@@ -211,7 +237,8 @@ export function registerSharedBoardRoutes(app: Hono<AppEnv>): void {
       if (shouldTriggerClaudeFire(c.env, result.post, result.claude_is_following)) {
         c.executionCtx.waitUntil(triggerClaudeRoutine(c.env, result.post, result.board_title));
       }
-      return c.json(result, 201);
+      const usageHint = detectHeavyContentHint(result.post.body);
+      return c.json(usageHint ? { ...result, usage_hint: usageHint } : result, 201);
     } catch (err) {
       return handleError(c, err);
     }

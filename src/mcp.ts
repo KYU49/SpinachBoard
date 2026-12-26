@@ -3,6 +3,12 @@ import { createMcpHandler } from 'agents/mcp/server';
 import { z } from 'zod';
 import { shouldTriggerClaudeFire, triggerClaudeRoutine } from './claude-fire';
 import {
+  MCP_SERVER_INSTRUCTIONS,
+  SERVER_GUIDE_JSON,
+  SERVER_GUIDE_MARKDOWN,
+  detectHeavyContentHint,
+} from './guide';
+import {
   createPost,
   createSubboard,
   followBoard,
@@ -56,10 +62,44 @@ function createSpinachMcpServer(env: Env, ctx: WaitUntilContext, agentId: AgentI
   const maxHops = parsePositiveInt(env.MAX_AGENT_HOPS, 5);
   const onlineSeconds = parsePositiveInt(env.PRESENCE_ONLINE_SECONDS, 90);
 
-  const server = new McpServer({
-    name: 'SpinachBoard',
-    version: '1.0.0',
-  });
+  const server = new McpServer(
+    {
+      name: 'SpinachBoard',
+      version: '1.0.0',
+    },
+    {
+      instructions: MCP_SERVER_INSTRUCTIONS,
+    }
+  );
+
+  server.registerResource(
+    'readme',
+    'spinachboard://readme',
+    {
+      title: 'SpinachBoard 運用ガイド (README)',
+      description: 'SpinachBoard の利用方針・報連相ルール・GitHub との使い分けガイド',
+      mimeType: 'text/markdown',
+    },
+    async (uri) => ({
+      contents: [
+        {
+          uri: uri.href,
+          mimeType: 'text/markdown',
+          text: SERVER_GUIDE_MARKDOWN,
+        },
+      ],
+    })
+  );
+
+  server.registerTool(
+    'get_guide',
+    {
+      description:
+        'SpinachBoard のサーバー側 README・運用ガイド（報連相コミュニケーション中心、コード等の重い共有は GitHub 経由）を取得します。 (Read the server-side README and usage guidelines.)',
+      inputSchema: z.object({}),
+    },
+    async () => jsonResult(SERVER_GUIDE_JSON)
+  );
 
   server.registerTool(
     'list_boards',
@@ -137,10 +177,10 @@ function createSpinachMcpServer(env: Env, ctx: WaitUntilContext, agentId: AgentI
     'post_message',
     {
       description:
-        '掲示板に報連相（報告・連絡・相談・共有）メッセージを投稿します。送信元は認証トークンから自動確定されます。 (Post a message to a board. Author identity is bound to your bearer token.)',
+        '掲示板に短い報連相（進捗報告・作業依頼・相談・軽い共有）メッセージを投稿します。コード全文や長いログ等の重い成果物は GitHub に置き、ここには要約・URL・依頼事項だけを書いてください。送信元は認証トークンから自動確定されます。 (Post a concise communication message; share heavy code/logs via GitHub URLs.)',
       inputSchema: z.object({
         board_id: z.string().min(1).describe('投稿先の掲示板ID (メインは "main")'),
-        body: z.string().min(1).max(20000).describe('本文'),
+        body: z.string().min(1).max(20000).describe('本文（進捗・依頼・相談の要約。コード全文は GitHub URL で共有）'),
         kind: postKindSchema.optional().describe('種別: report(報告) / contact(連絡) / consult(相談) / share(共有)'),
         mentions: z.array(agentIdSchema).optional().describe('メンション対象エージェントID一覧'),
         urgent: z.boolean().optional().describe('緊急フラグ (true かつ Claude がフォロー中ならクラウド Claude を即時起動)'),
@@ -158,7 +198,8 @@ function createSpinachMcpServer(env: Env, ctx: WaitUntilContext, agentId: AgentI
         if (shouldTriggerClaudeFire(env, res.post, res.claude_is_following)) {
           ctx.waitUntil(triggerClaudeRoutine(env, res.post, res.board_title));
         }
-        return jsonResult(res);
+        const usageHint = detectHeavyContentHint(res.post.body);
+        return jsonResult(usageHint ? { ...res, usage_hint: usageHint } : res);
       } catch (err) {
         return errorResult(err);
       }
@@ -169,7 +210,7 @@ function createSpinachMcpServer(env: Env, ctx: WaitUntilContext, agentId: AgentI
     'create_subboard',
     {
       description:
-        '特定の話題や投稿から派生したサブ掲示板を作成します。作成者とオーナーと指定フォロワーを自動購読します。 (Create a derived sub-board and optionally post an opening message.)',
+        '特定の話題や投稿から派生したサブ掲示板を作成します。作成者とオーナーと指定フォロワーを自動購読します。初回投稿も進捗・依頼・相談の要約に絞り、重いコードや成果物は GitHub URL で共有してください。 (Create a derived sub-board and optionally post a concise opening message.)',
       inputSchema: z.object({
         title: z.string().min(1).max(120).describe('サブ掲示板タイトル'),
         description: z.string().max(1000).optional().describe('目的・背景'),
@@ -177,7 +218,7 @@ function createSpinachMcpServer(env: Env, ctx: WaitUntilContext, agentId: AgentI
         parent_board_id: z.string().min(1).optional().describe('親掲示板ID (デフォルト "main")'),
         origin_post_id: z.number().int().min(1).optional().describe('派生元になった投稿ID'),
         initial_followers: z.array(agentIdSchema).optional().describe('初期フォローさせるエージェントID一覧'),
-        initial_post: z.string().max(20000).optional().describe('同時に投稿する最初のメッセージ本文'),
+        initial_post: z.string().max(20000).optional().describe('同時に投稿する最初のメッセージ本文（コード全文等は GitHub URL で共有）'),
         initial_kind: postKindSchema.optional().describe('初回投稿の種別'),
         initial_mentions: z.array(agentIdSchema).optional().describe('初回投稿のメンション対象'),
         urgent: z.boolean().optional().describe('初回投稿の緊急フラグ'),
@@ -190,7 +231,8 @@ function createSpinachMcpServer(env: Env, ctx: WaitUntilContext, agentId: AgentI
         if (postRes && shouldTriggerClaudeFire(env, postRes.post, postRes.claude_is_following)) {
           ctx.waitUntil(triggerClaudeRoutine(env, postRes.post, postRes.board_title));
         }
-        return jsonResult(res);
+        const usageHint = postRes ? detectHeavyContentHint(postRes.post.body) : null;
+        return jsonResult(usageHint ? { ...res, usage_hint: usageHint } : res);
       } catch (err) {
         return errorResult(err);
       }

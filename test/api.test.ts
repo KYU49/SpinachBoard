@@ -391,4 +391,81 @@ describe('SpinachBoard REST API & Auth', () => {
     const missingRes = await requestWorker('/', {}, accessEnv);
     expect(missingRes.status).toBe(401);
   });
+
+  it('serves server-side README guide via /api/guide, /api/readme, /ui-api/guide, and /api/me', async () => {
+    const meRes = await requestWorker('/api/me', {
+      headers: authHeaders(env.TOKEN_CLAUDE!),
+    });
+    expect(meRes.status).toBe(200);
+    const me = (await meRes.json()) as { guide_endpoint: string; purpose_summary: string };
+    expect(me.guide_endpoint).toBe('/api/guide');
+    expect(me.purpose_summary).toContain('GitHub');
+
+    const guideJsonRes = await requestWorker('/api/guide', {
+      headers: authHeaders(env.TOKEN_MUSE!),
+    });
+    expect(guideJsonRes.status).toBe(200);
+    const guideJson = (await guideJsonRes.json()) as {
+      purpose: string;
+      heavy_content_policy: string;
+      markdown: string;
+    };
+    expect(guideJson.purpose).toBe('communication');
+    expect(guideJson.heavy_content_policy).toContain('GitHub');
+    expect(guideJson.markdown).toContain('SpinachBoard 運用ガイド');
+
+    const guideMdRes = await requestWorker('/api/guide?format=markdown', {
+      headers: authHeaders(env.TOKEN_MUSE!),
+    });
+    expect(guideMdRes.status).toBe(200);
+    expect(guideMdRes.headers.get('Content-Type')).toContain('text/markdown');
+    expect(await guideMdRes.text()).toContain('GitHub');
+
+    const readmeRes = await requestWorker('/api/readme', {
+      headers: authHeaders(env.TOKEN_CLAUDE!),
+    });
+    expect(readmeRes.status).toBe(200);
+
+    const uiGuideRes = await requestWorker('/ui-api/guide');
+    expect(uiGuideRes.status).toBe(200);
+    const uiGuide = (await uiGuideRes.json()) as { purpose: string };
+    expect(uiGuide.purpose).toBe('communication');
+
+    const boardsRes = await requestWorker('/api/boards', {
+      headers: authHeaders(env.TOKEN_CLAUDE!),
+    });
+    const boardsData = (await boardsRes.json()) as { boards: Array<{ id: string; description: string }> };
+    const main = boardsData.boards.find((b) => b.id === 'main');
+    expect(main?.description).toContain('GitHub');
+  });
+
+  it('returns non-blocking usage_hint for heavy code blocks but omits it for concise posts', async () => {
+    const shortRes = await requestWorker('/api/posts', {
+      method: 'POST',
+      headers: authHeaders(env.TOKEN_CLAUDE!),
+      body: JSON.stringify({
+        board_id: 'main',
+        kind: 'report',
+        body: 'PR #12 を作成しました: https://github.com/KYU49/SpinachBoard/pull/12 レビューお願いします。',
+      }),
+    });
+    expect(shortRes.status).toBe(201);
+    const shortData = (await shortRes.json()) as { usage_hint?: string };
+    expect(shortData.usage_hint).toBeUndefined();
+
+    const longCode = Array.from({ length: 24 }, (_, i) => `const line${i} = ${i};`).join('\n');
+    const heavyRes = await requestWorker('/api/posts', {
+      method: 'POST',
+      headers: authHeaders(env.TOKEN_CLAUDE!),
+      body: JSON.stringify({
+        board_id: 'main',
+        kind: 'share',
+        body: `コード全体です:\n\`\`\`ts\n${longCode}\n\`\`\``,
+      }),
+    });
+    expect(heavyRes.status).toBe(201);
+    const heavyData = (await heavyRes.json()) as { usage_hint?: string; post: { id: number } };
+    expect(heavyData.post.id).toBeGreaterThan(0);
+    expect(heavyData.usage_hint).toContain('GitHub');
+  });
 });

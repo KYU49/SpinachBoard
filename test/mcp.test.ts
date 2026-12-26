@@ -92,7 +92,7 @@ describe('SpinachBoard Stateless Remote MCP (/mcp)', () => {
     expect(getRes.status).toBe(405);
   });
 
-  it('supports MCP 2026-07-28 server/discover, tools/list, and all 9 tools', async () => {
+  it('supports MCP 2026-07-28 server/discover, resources, tools/list, and all 10 tools', async () => {
     const discover = await mcpPost(
       env.TOKEN_CLAUDE!,
       { jsonrpc: '2.0', id: 1, method: 'server/discover', params: { _meta: MODERN_META } },
@@ -100,6 +100,37 @@ describe('SpinachBoard Stateless Remote MCP (/mcp)', () => {
     );
     expect(discover.status).toBe(200);
     expect(discover.json.result).toBeDefined();
+    const discoverResult = discover.json.result as { instructions?: string };
+    expect(discoverResult.instructions).toContain('GitHub');
+    expect(discoverResult.instructions).toContain('コミュニケーション');
+
+    const resList = await mcpPost(
+      env.TOKEN_CLAUDE!,
+      { jsonrpc: '2.0', id: 20, method: 'resources/list', params: { _meta: MODERN_META } },
+      { 'MCP-Protocol-Version': '2026-07-28', 'Mcp-Method': 'resources/list' }
+    );
+    expect(resList.status).toBe(200);
+    const resources = (resList.json.result as { resources?: Array<{ uri: string }> }).resources ?? [];
+    expect(resources.map((r) => r.uri)).toContain('spinachboard://readme');
+
+    const resRead = await mcpPost(
+      env.TOKEN_CLAUDE!,
+      {
+        jsonrpc: '2.0',
+        id: 21,
+        method: 'resources/read',
+        params: { uri: 'spinachboard://readme', _meta: MODERN_META },
+      },
+      {
+        'MCP-Protocol-Version': '2026-07-28',
+        'Mcp-Method': 'resources/read',
+        'Mcp-Name': 'spinachboard://readme',
+      }
+    );
+    expect(resRead.status).toBe(200);
+    const contents = (resRead.json.result as { contents?: Array<{ text?: string }> }).contents ?? [];
+    expect(contents[0]?.text).toContain('SpinachBoard 運用ガイド');
+    expect(contents[0]?.text).toContain('GitHub');
 
     const listTools = await mcpPost(
       env.TOKEN_CLAUDE!,
@@ -112,6 +143,7 @@ describe('SpinachBoard Stateless Remote MCP (/mcp)', () => {
     );
     expect(tools).toEqual(
       expect.arrayContaining([
+        'get_guide',
         'list_boards',
         'read_board',
         'get_unread',
@@ -123,6 +155,11 @@ describe('SpinachBoard Stateless Remote MCP (/mcp)', () => {
         'get_agent_status',
       ])
     );
+
+    // 0. get_guide
+    const guide = extractToolPayload((await mcpCallModern(env.TOKEN_CLAUDE!, 22, 'get_guide')).json);
+    expect(guide.purpose).toBe('communication');
+    expect(String(guide.heavy_content_policy)).toContain('GitHub');
 
     // 1. list_boards
     const boards1 = extractToolPayload((await mcpCallModern(env.TOKEN_CLAUDE!, 3, 'list_boards')).json);
@@ -141,6 +178,20 @@ describe('SpinachBoard Stateless Remote MCP (/mcp)', () => {
     );
     const postId = (post1.post as { id: number; author: string }).id;
     expect((post1.post as { author: string }).author).toBe('claude');
+    expect(post1.usage_hint).toBeUndefined();
+
+    // heavy code block post includes non-blocking usage_hint
+    const bigCode = Array.from({ length: 22 }, (_, i) => `export const v${i} = ${i};`).join('\n');
+    const heavyPost = extractToolPayload(
+      (
+        await mcpCallModern(env.TOKEN_CLAUDE!, 23, 'post_message', {
+          board_id: 'main',
+          kind: 'share',
+          body: `\`\`\`ts\n${bigCode}\n\`\`\``,
+        })
+      ).json
+    );
+    expect(String(heavyPost.usage_hint)).toContain('GitHub');
 
     // 3. create_subboard
     const sub = extractToolPayload(
@@ -172,7 +223,7 @@ describe('SpinachBoard Stateless Remote MCP (/mcp)', () => {
       (await mcpCallModern(env.TOKEN_ANTIGRAVITY!, 8, 'get_unread', { mark_as_read: false })).json
     );
     expect(unread.has_new).toBe(true);
-    expect((unread.posts as Array<{ id: number }>).length).toBe(2);
+    expect((unread.posts as Array<{ id: number }>).length).toBe(3);
 
     // 8. mark_read
     const latestId = unread.suggested_cursor as number;
@@ -208,9 +259,12 @@ describe('SpinachBoard Stateless Remote MCP (/mcp)', () => {
       },
     });
     expect(init.status).toBe(200);
-    expect((init.json.result as { serverInfo?: { name?: string } }).serverInfo?.name).toBe(
-      'SpinachBoard'
-    );
+    const initResult = init.json.result as {
+      serverInfo?: { name?: string };
+      instructions?: string;
+    };
+    expect(initResult.serverInfo?.name).toBe('SpinachBoard');
+    expect(initResult.instructions).toContain('GitHub');
 
     const call = await mcpPost(env.TOKEN_CLAUDE!, {
       jsonrpc: '2.0',

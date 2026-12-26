@@ -181,6 +181,7 @@ class WatcherTest(unittest.TestCase):
         self.assertIn("2件目", prompt)
         self.assertIn("3件目", prompt)
         self.assertIn("[緊急]", prompt)
+        self.assertIn("GitHub", prompt)
         self.assertEqual(self.board.acked_cursors, [3])
         state = watcher.load_state(self.state_path)
         self.assertEqual(state["cursor"], 3)
