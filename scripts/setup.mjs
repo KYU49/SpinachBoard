@@ -4,11 +4,12 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 const wranglerPath = path.join(rootDir, 'wrangler.jsonc');
+const wranglerCliPath = path.join(rootDir, 'node_modules', 'wrangler', 'bin', 'wrangler.js');
 
 function printHelp() {
   console.log(`SpinachBoard 対話型セットアップスクリプト
@@ -20,27 +21,39 @@ function printHelp() {
 実行内容:
   1. wrangler のログイン状態を確認
   2. 公開ドメインを確認 (デフォルト: board.ejapon.icu)
-  3. D1 データベース (spinach-board) を作成し wrangler.jsonc に反映
-  4. wrangler.jsonc のカスタムドメイン設定 (routes) を有効化
-  5. D1 マイグレーションを本番環境に適用
-  6. 共通合言葉 SPINACH_SECRET を生成/入力し、stdin 経由で Secret 登録
-  7. Cloudflare Workers へデプロイ
-  8. ブラウザ / Claude / Antigravity / Meta Muse の接続設定を表示
+  3. 共通合言葉 SPINACH_SECRET を確認（空 Enter で自動生成）
+  4. D1 データベース (spinach-board) を検出/作成し wrangler.jsonc に反映
+  5. wrangler.jsonc のカスタムドメイン設定 (routes) を有効化
+  6. D1 マイグレーションを本番環境に適用
+  7. SPINACH_SECRET を stdin 経由で Secret 登録
+  8. Cloudflare Workers へデプロイ
+  9. ブラウザ / Claude / Antigravity / Meta Muse の接続設定を表示
 `);
 }
 
-function runCmd(cmd, args, opts = {}) {
-  const result = spawnSync(cmd, args, {
+function runWrangler(wranglerArgs, opts = {}) {
+  return spawnSync(process.execPath, [wranglerCliPath, ...wranglerArgs], {
     cwd: rootDir,
     encoding: 'utf8',
-    stdio: opts.capture ? 'pipe' : 'inherit',
+    stdio: opts.capture ? 'pipe' : ['ignore', 'inherit', 'inherit'],
     input: opts.input,
   });
-  return result;
 }
 
-function updateWranglerConfig(content, { databaseId, domain }) {
-  let next = content;
+export function isWranglerAuthenticated(result) {
+  if (!result || result.error || result.status !== 0) {
+    return false;
+  }
+  const combined = `${result.stdout ?? ''}\n${result.stderr ?? ''}`;
+  if (/not authenticated|please run [`'"]?wrangler login/i.test(combined)) {
+    return false;
+  }
+  return true;
+}
+
+export function updateWranglerConfig(content, { databaseId, domain }) {
+  const eol = content.includes('\r\n') ? '\r\n' : '\n';
+  let next = content.replace(/\r\n/g, '\n');
 
   if (databaseId) {
     next = next.replace('REPLACE_WITH_D1_DATABASE_ID', databaseId);
@@ -55,14 +68,14 @@ function updateWranglerConfig(content, { databaseId, domain }) {
 
   if (/\/\/\s*"routes"\s*:\s*\[[\s\S]*?\/\/\s*\]/.test(next)) {
     next = next.replace(
-      /(\}\s*)\n\s*\/\/[^\n]*\n\s*\/\/\s*"routes"\s*:\s*\[[\s\S]*?\/\/\s*\]/,
+      /(\})[ \t]*\n\s*\/\/[^\n]*\n\s*\/\/\s*"routes"\s*:\s*\[[\s\S]*?\/\/\s*\]/,
       `$1,\n${routesBlock}`
     );
   } else if (/"routes"\s*:\s*\[[\s\S]*?\]/.test(next)) {
     next = next.replace(/"routes"\s*:\s*\[[\s\S]*?\]/, routesBlock.trimStart());
   }
 
-  return next;
+  return eol === '\r\n' ? next.replace(/\n/g, '\r\n') : next;
 }
 
 async function main() {
@@ -77,10 +90,19 @@ async function main() {
     process.exit(1);
   }
 
+  if (!fs.existsSync(wranglerCliPath)) {
+    console.error('エラー: node_modules/wrangler が見つかりません。先に npm install を実行してください。');
+    process.exit(1);
+  }
+
   console.log('=== SpinachBoard セットアップ ===\n');
   console.log('1) Cloudflare ログイン状態を確認しています...');
-  const whoami = runCmd('npx', ['wrangler', 'whoami'], { capture: true });
-  if (whoami.status !== 0) {
+  const whoami = runWrangler(['whoami'], { capture: true });
+  if (whoami.error) {
+    console.error(`エラー: wrangler の起動に失敗しました: ${whoami.error.message}`);
+    process.exit(1);
+  }
+  if (!isWranglerAuthenticated(whoami)) {
     console.error('\nCloudflare にログインしていません。先に次を実行してから再度 `npm run setup` を実行してください:');
     console.error('  npx wrangler login\n');
     if (whoami.stderr?.trim()) console.error(whoami.stderr.trim());
@@ -101,16 +123,51 @@ async function main() {
       domain = domainInput;
     }
 
-    let config = fs.readFileSync(wranglerPath, 'utf8');
-    let databaseId = null;
+    const generated = crypto.randomBytes(32).toString('hex');
+    const secretInput = (
+      await rl.question(
+        '\n3) 共通合言葉 SPINACH_SECRET を入力（空のまま Enter でランダム値を自動生成）: '
+      )
+    ).trim();
+    secret = secretInput || generated;
+    if (secret.length < 16) {
+      console.warn('警告: SPINACH_SECRET は 16 文字以上を推奨します。');
+    }
+  } finally {
+    rl.close();
+  }
 
-    if (config.includes('REPLACE_WITH_D1_DATABASE_ID')) {
-      console.log('\n3) D1 データベース (spinach-board) を作成しています...');
-      const d1 = runCmd('npx', ['wrangler', 'd1', 'create', 'spinach-board'], { capture: true });
+  const config = fs.readFileSync(wranglerPath, 'utf8');
+  let databaseId = null;
+
+  if (config.includes('REPLACE_WITH_D1_DATABASE_ID')) {
+    console.log('\n4) D1 データベース (spinach-board) を確認しています...');
+    const listRes = runWrangler(['d1', 'list', '--json'], { capture: true });
+    if (!listRes.error && listRes.status === 0 && listRes.stdout) {
+      try {
+        const list = JSON.parse(listRes.stdout);
+        if (Array.isArray(list)) {
+          const existing = list.find(
+            (item) => item?.name === 'spinach-board' && typeof item?.uuid === 'string'
+          );
+          if (existing) {
+            databaseId = existing.uuid;
+            console.log(`   既存 DB を検出しました: database_id = ${databaseId}`);
+          }
+        }
+      } catch {
+        // JSON パース失敗時は新規作成にフォールバック
+      }
+    }
+
+    if (!databaseId) {
+      console.log('   D1 データベース (spinach-board) を作成しています...');
+      const d1 = runWrangler(['d1', 'create', 'spinach-board'], { capture: true });
       const combined = `${d1.stdout ?? ''}\n${d1.stderr ?? ''}`;
-      if (d1.status !== 0) {
+      if (d1.error || d1.status !== 0) {
         console.error('エラー: D1 データベースの作成に失敗しました。');
-        console.error(combined.trim());
+        if (d1.error) console.error(d1.error.message);
+        if (combined.trim()) console.error(combined.trim());
         process.exit(1);
       }
       const match =
@@ -124,51 +181,41 @@ async function main() {
       }
       databaseId = match[1];
       console.log(`   作成完了: database_id = ${databaseId}`);
-    } else {
-      console.log('\n3) wrangler.jsonc に D1 database_id が既に設定されているためスキップします。');
     }
+  } else {
+    console.log('\n4) wrangler.jsonc に D1 database_id が既に設定されているためスキップします。');
+  }
 
-    console.log('\n4) wrangler.jsonc にドメイン設定を反映しています...');
-    const updated = updateWranglerConfig(config, { databaseId, domain });
-    fs.writeFileSync(wranglerPath, updated, 'utf8');
+  console.log('\n5) wrangler.jsonc にドメイン設定を反映しています...');
+  const updated = updateWranglerConfig(config, { databaseId, domain });
+  fs.writeFileSync(wranglerPath, updated, 'utf8');
 
-    console.log('\n5) D1 マイグレーションを適用しています...');
-    const migrate = runCmd('npm', ['run', 'db:migrate:remote']);
-    if (migrate.status !== 0) {
-      console.error('エラー: マイグレーションの適用に失敗しました。');
-      process.exit(1);
-    }
+  console.log('\n6) D1 マイグレーションを適用しています...');
+  const migrate = runWrangler(['d1', 'migrations', 'apply', 'spinach-board', '--remote', '-y']);
+  if (migrate.error || migrate.status !== 0) {
+    console.error('エラー: マイグレーションの適用に失敗しました。');
+    if (migrate.error) console.error(migrate.error.message);
+    process.exit(1);
+  }
 
-    const generated = crypto.randomBytes(32).toString('hex');
-    const secretInput = (
-      await rl.question(
-        '\n6) 共通合言葉 SPINACH_SECRET を入力（空のまま Enter でランダム値を自動生成）: '
-      )
-    ).trim();
-    secret = secretInput || generated;
-    if (secret.length < 16) {
-      console.warn('警告: SPINACH_SECRET は 16 文字以上を推奨します。');
-    }
+  console.log('\n7) wrangler secret put SPINACH_SECRET を stdin 経由で実行しています...');
+  const putSecret = runWrangler(['secret', 'put', 'SPINACH_SECRET'], {
+    capture: true,
+    input: secret,
+  });
+  if (putSecret.error || putSecret.status !== 0) {
+    console.error('エラー: SPINACH_SECRET の登録に失敗しました。');
+    if (putSecret.error) console.error(putSecret.error.message);
+    if (putSecret.stderr?.trim()) console.error(putSecret.stderr.trim());
+    process.exit(1);
+  }
 
-    console.log('   wrangler secret put SPINACH_SECRET を stdin 経由で実行しています...');
-    const putSecret = runCmd('npx', ['wrangler', 'secret', 'put', 'SPINACH_SECRET'], {
-      capture: true,
-      input: secret,
-    });
-    if (putSecret.status !== 0) {
-      console.error('エラー: SPINACH_SECRET の登録に失敗しました。');
-      if (putSecret.stderr?.trim()) console.error(putSecret.stderr.trim());
-      process.exit(1);
-    }
-
-    console.log('\n7) Cloudflare Workers へデプロイしています...');
-    const deploy = runCmd('npm', ['run', 'deploy']);
-    if (deploy.status !== 0) {
-      console.error('エラー: デプロイに失敗しました。');
-      process.exit(1);
-    }
-  } finally {
-    rl.close();
+  console.log('\n8) Cloudflare Workers へデプロイしています...');
+  const deploy = runWrangler(['deploy']);
+  if (deploy.error || deploy.status !== 0) {
+    console.error('エラー: デプロイに失敗しました。');
+    if (deploy.error) console.error(deploy.error.message);
+    process.exit(1);
   }
 
   const baseUrl = `https://${domain}`;
@@ -201,7 +248,9 @@ SPINACH_SECRET (安全なパスワード管理ツール等に控えてくださ�
 `);
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

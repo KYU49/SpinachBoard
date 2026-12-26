@@ -8,6 +8,9 @@ const dirname = path.dirname(fileURLToPath(import.meta.url));
 export default defineConfig(async () => {
   const migrations = await readD1Migrations(path.join(dirname, 'migrations'));
   return {
+    test: {
+      include: ['test/**/*.test.ts'],
+    },
     plugins: [
       cloudflareTest({
         wrangler: { configPath: './wrangler.jsonc' },
