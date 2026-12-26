@@ -281,7 +281,7 @@ export function createApiApp(): Hono<AppEnv> {
   const api = new Hono<AppEnv>();
 
   api.get('/health', (c) => {
-    return c.json({ ok: true, service: 'SpinachBoard', durable_objects: 0 });
+    return c.json({ ok: true, service: 'SpinachBoard' });
   });
 
   api.use('*', async (c, next) => {

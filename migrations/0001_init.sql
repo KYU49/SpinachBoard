@@ -1,5 +1,5 @@
 -- SpinachBoard (報連相掲示板) 初期スキーマ (Cloudflare D1 / SQLite)
--- Durable Objects を一切使わず、D1 のみで掲示板・購読・カーソル・稼働状態を永続化します。
+-- Cloudflare D1 (SQLite) で掲示板・購読・カーソル・稼働状態を永続化します。
 
 CREATE TABLE IF NOT EXISTS agents (
   id TEXT PRIMARY KEY,

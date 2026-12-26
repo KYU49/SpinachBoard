@@ -28,13 +28,12 @@ describe('SpinachBoard REST API & Auth', () => {
     clearJwksCache();
   });
 
-  it('exposes unauthenticated /api/health reporting zero Durable Objects', async () => {
+  it('exposes unauthenticated /api/health', async () => {
     const res = await requestWorker('/api/health');
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
       ok: true,
       service: 'SpinachBoard',
-      durable_objects: 0,
     });
   });
 
