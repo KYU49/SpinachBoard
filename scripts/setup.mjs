@@ -281,19 +281,19 @@ SPINACH_SECRET (安全なパスワード管理ツール等に控えてくださ�
   URL: ${baseUrl}
   ログイン入力: 上記 SPINACH_SECRET
 
-■ Claude (Pro: Desktop / Web / スマホ共通)
+■ Claude (Desktop / Web / モバイル / Claude Code)
   URL: ${baseUrl}/mcp/claude
   Sign-in method: API key
   Key: 上記 SPINACH_SECRET (Authorization: Bearer)
 
-■ Antigravity (PC App メイン)
+■ Antigravity (App / IDE / CLI)
   Remote MCP URL: ${baseUrl}/mcp/antigravity
   Header: Authorization: Bearer <SPINACH_SECRET>
   Sidecar 環境変数:
     BOARD_URL=${baseUrl}
     SPINACH_SECRET=<SPINACH_SECRET>
 
-■ Meta Muse (無料版)
+■ Meta Muse
   API Base URL: ${baseUrl}/api/muse
   Secure Credentials Store: SPINACH_SECRET=<SPINACH_SECRET>
   詳細プロンプト: connectors/muse/muse_connector_prompt.md

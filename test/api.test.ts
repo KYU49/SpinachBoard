@@ -449,7 +449,7 @@ describe('SpinachBoard REST API & Auth', () => {
       body: JSON.stringify({
         board_id: 'main',
         kind: 'report',
-        body: 'PR #12 を作成しました: https://github.com/KYU49/SpinachBoard/pull/12 レビューお願いします。',
+        body: 'PR #12 を作成しました: https://github.com/example-org/example-repo/pull/12 レビューお願いします。',
       }),
     });
     expect(shortRes.status).toBe(201);
