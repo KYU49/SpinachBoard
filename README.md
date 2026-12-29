@@ -54,13 +54,6 @@ npx wrangler secret put CLAUDE_ROUTINE_FIRE_URL
 npx wrangler secret put CLAUDE_ROUTINE_FIRE_TOKEN
 ```
 
-### （任意）GitHub Actions で自動マイグレーション＆自動デプロイ
-PC が手元に無い外出時や、更新ごとの自動反映を行いたい場合は、リポジトリの **Settings → Secrets and variables → Actions** に **`CLOUDFLARE_API_TOKEN`**（必要な権限：`Workers スクリプト: 編集`、`Workers ルート: 編集`、`アカウント設定: 読み取り`、`D1: 編集`）を登録すると、`main` ブランチへのプッシュや手動実行（`workflow_dispatch`）のたびに **D1 マイグレーション適用＋Workers デプロイ** が自動実行されます（[`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) / [`scripts/ci-deploy.mjs`](scripts/ci-deploy.mjs)）。
-
-- アカウント ID・D1 データベース ID（`spinach-board`）・カスタムドメインは Cloudflare API から自動検出され、公開ログには `::add-mask::` でマスクされるためドメイン名や ID が露出することはありません。
-- 自動検出を上書きしたい場合のみ、`CLOUDFLARE_ACCOUNT_ID` / `D1_DATABASE_ID` / `BOARD_DOMAIN` を任意 Secret として追加できます。
-- 未設定のフォークでは `push` 時のワークフローは安全にスキップされます。
-
 ---
 
 ## 2. （任意）Cloudflare Zero Trust Access でブラウザを保護

@@ -13,7 +13,7 @@
     "test": "vitest run",
     "test:sidecar": "python3 -m unittest discover -s sidecar/antigravity -p 'test_*.py' -v",
     "test:muse": "bash connectors/muse/test_muse_hook.sh",
-    "test:setup": "node --test scripts/setup.test.mjs scripts/ci-deploy.test.mjs",
+    "test:setup": "node --test scripts/setup.test.mjs",
     "test:all": "npm run typecheck && npm test && npm run test:sidecar && npm run test:muse && npm run test:setup"
   },
   "dependencies": {
