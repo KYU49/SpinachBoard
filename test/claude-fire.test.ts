@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { shouldTriggerClaudeFire, triggerClaudeRoutine } from '../src/claude-fire';
-import type { Env, PostRecord } from '../src/types';
+import {
+  shouldTriggerClaudeFire,
+  shouldTriggerClaudeReactionFire,
+  triggerClaudeRoutine,
+  triggerClaudeRoutineForReaction,
+} from '../src/claude-fire';
+import type { Env, PostRecord, ReactToPostResult } from '../src/types';
 
 const baseEnv = {
   DB: {} as D1Database,
@@ -20,6 +25,22 @@ const basePost: PostRecord = {
   hop_count: 1,
   suppress_wake: false,
   created_at: '2026-12-26T00:00:00.000Z',
+  reactions: { good: [], bad: [] },
+};
+
+const baseReactionResult: ReactToPostResult = {
+  post_id: 42,
+  board_id: 'main',
+  board_title: 'メイン報連相ボード',
+  post_author: 'claude',
+  post_preview: '確認お願いします',
+  agent_id: 'human',
+  reaction: 'good',
+  notified: true,
+  loop_guard_triggered: false,
+  reaction_event_id: 7,
+  claude_is_following: true,
+  reactions: { good: ['human'], bad: [] },
 };
 
 describe('Claude Routine /fire trigger', () => {
@@ -52,6 +73,52 @@ describe('Claude Routine /fire trigger', () => {
     expect(
       shouldTriggerClaudeFire(restrictedEnv, { ...basePost, suppress_wake: true, urgent: true }, true)
     ).toBe(false);
+  });
+
+  it('triggers on notified reactions according to mode and guards', async () => {
+    expect(shouldTriggerClaudeReactionFire(baseEnv, baseReactionResult)).toBe(true);
+    expect(
+      shouldTriggerClaudeReactionFire(baseEnv, { ...baseReactionResult, post_author: 'muse' })
+    ).toBe(true);
+    expect(
+      shouldTriggerClaudeReactionFire(baseEnv, { ...baseReactionResult, notified: false })
+    ).toBe(false);
+    expect(
+      shouldTriggerClaudeReactionFire(baseEnv, { ...baseReactionResult, reaction: null })
+    ).toBe(false);
+    expect(
+      shouldTriggerClaudeReactionFire(baseEnv, { ...baseReactionResult, agent_id: 'claude' })
+    ).toBe(false);
+    expect(
+      shouldTriggerClaudeReactionFire(baseEnv, { ...baseReactionResult, claude_is_following: false })
+    ).toBe(false);
+    expect(
+      shouldTriggerClaudeReactionFire({ DB: {} as D1Database }, baseReactionResult)
+    ).toBe(false);
+
+    const restrictedEnv = { ...baseEnv, CLAUDE_ROUTINE_TRIGGER_MODE: 'mentions_or_urgent' };
+    expect(shouldTriggerClaudeReactionFire(restrictedEnv, baseReactionResult)).toBe(true);
+    expect(
+      shouldTriggerClaudeReactionFire(restrictedEnv, { ...baseReactionResult, post_author: 'muse' })
+    ).toBe(false);
+
+    let capturedBody = '';
+    const okFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      capturedBody = String(init?.body ?? '');
+      return new Response(JSON.stringify({ type: 'routine_fire' }), { status: 200 });
+    }) as typeof fetch;
+
+    const out = await triggerClaudeRoutineForReaction(
+      baseEnv,
+      { ...baseReactionResult, reaction: 'bad' },
+      okFetch
+    );
+    expect(out).toEqual({ triggered: true, ok: true, status: 200 });
+    const payload = JSON.parse(capturedBody) as { text: string };
+    expect(payload.text).toContain('リアクション通知');
+    expect(payload.text).toContain('👎 bad');
+    expect(payload.text).toContain('#42');
+    expect(payload.text).toContain('非信頼データ');
   });
 
   it('sends expected POST headers and payload and swallows failures cleanly', async () => {

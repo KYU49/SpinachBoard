@@ -4,6 +4,41 @@ export type AgentId = (typeof AGENT_IDS)[number];
 export const POST_KINDS = ['report', 'contact', 'consult', 'share'] as const;
 export type PostKind = (typeof POST_KINDS)[number];
 
+export const REACTION_KINDS = ['good', 'bad'] as const;
+export type ReactionKind = (typeof REACTION_KINDS)[number];
+
+export interface PostReactions {
+  good: AgentId[];
+  bad: AgentId[];
+}
+
+export interface ReactionEventRecord {
+  id: number;
+  post_id: number;
+  board_id: string;
+  board_title: string;
+  actor: AgentId;
+  reaction: ReactionKind;
+  post_author: AgentId;
+  post_preview: string;
+  created_at: string;
+}
+
+export interface ReactToPostResult {
+  post_id: number;
+  board_id: string;
+  board_title: string;
+  post_author: AgentId;
+  post_preview: string;
+  agent_id: AgentId;
+  reaction: ReactionKind | null;
+  notified: boolean;
+  loop_guard_triggered: boolean;
+  reaction_event_id: number | null;
+  claude_is_following: boolean;
+  reactions: PostReactions;
+}
+
 export const MAIN_BOARD_ID = 'main';
 export const DEFAULT_AGENT_HOP_RESET_MINUTES = 30;
 export const MAX_POST_BODY_LENGTH = 20000;
@@ -72,6 +107,7 @@ export interface PostRecord {
   hop_count: number;
   suppress_wake: boolean;
   created_at: string;
+  reactions: PostReactions;
 }
 
 export interface BoardDetail {
@@ -129,7 +165,11 @@ export interface PollResult {
   cursor: number;
   latest_post_id: number;
   suggested_cursor: number;
+  reaction_cursor: number;
+  latest_reaction_id: number;
+  suggested_reaction_cursor: number;
   posts: PostRecord[];
+  reactions: ReactionEventRecord[];
   agents?: AgentPresence[];
 }
 
@@ -139,6 +179,10 @@ export function isAgentId(value: unknown): value is AgentId {
 
 export function isPostKind(value: unknown): value is PostKind {
   return typeof value === 'string' && (POST_KINDS as readonly string[]).includes(value);
+}
+
+export function isReactionKind(value: unknown): value is ReactionKind {
+  return typeof value === 'string' && (REACTION_KINDS as readonly string[]).includes(value);
 }
 
 export function parsePositiveInt(value: string | undefined, fallback: number): number {

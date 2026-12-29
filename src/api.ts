@@ -1,6 +1,11 @@
 import { Hono, type Context } from 'hono';
 import { authenticateAgentRequest } from './auth';
-import { shouldTriggerClaudeFire, triggerClaudeRoutine } from './claude-fire';
+import {
+  shouldTriggerClaudeFire,
+  shouldTriggerClaudeReactionFire,
+  triggerClaudeRoutine,
+  triggerClaudeRoutineForReaction,
+} from './claude-fire';
 import {
   PURPOSE_SUMMARY,
   SERVER_GUIDE_JSON,
@@ -14,6 +19,7 @@ import {
   listAgentsWithPresence,
   listBoards,
   pollForAgent,
+  reactToPost,
   readBoard,
   setBoardArchived,
   touchAgentPresence,
@@ -27,6 +33,7 @@ import {
   DEFAULT_AGENT_HOP_RESET_MINUTES,
   isAgentId,
   isPostKind,
+  isReactionKind,
   parseNonNegativeInt,
   parsePositiveInt,
   type AgentId,
@@ -283,12 +290,62 @@ export function registerSharedBoardRoutes(app: Hono<AppEnv>): void {
     }
   });
 
+  const parsePostIdParam = (raw: string | undefined): number => {
+    const postId = raw && /^\d+$/.test(raw) ? Number.parseInt(raw, 10) : 0;
+    if (!Number.isInteger(postId) || postId < 1) {
+      throw new BoardError(400, '有効な投稿IDを指定してください。');
+    }
+    return postId;
+  };
+
+  const handleReactPost = async (c: Context<AppEnv>) => {
+    try {
+      const agentId = c.get('agentId');
+      const postId = parsePostIdParam(c.req.param('id'));
+      const body = await parseJsonObject(c);
+      if (body.reaction !== null && !isReactionKind(body.reaction)) {
+        throw new BoardError(400, "reaction は 'good' | 'bad' | null で指定してください。");
+      }
+      const maxHops = parsePositiveInt(c.env.MAX_AGENT_HOPS, 5);
+      const hopResetMinutes = parseNonNegativeInt(
+        c.env.AGENT_HOP_RESET_MINUTES,
+        DEFAULT_AGENT_HOP_RESET_MINUTES
+      );
+      const result = await reactToPost(c.env.DB, agentId, postId, body.reaction, {
+        notify: body.notify === true,
+        maxAgentHops: maxHops,
+        hopResetMinutes,
+      });
+      if (shouldTriggerClaudeReactionFire(c.env, result)) {
+        c.executionCtx.waitUntil(triggerClaudeRoutineForReaction(c.env, result));
+      }
+      return c.json(result);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  };
+
+  app.put('/posts/:id/reactions', handleReactPost);
+  app.post('/posts/:id/reactions', handleReactPost);
+
+  app.delete('/posts/:id/reactions', async (c) => {
+    try {
+      const agentId = c.get('agentId');
+      const postId = parsePostIdParam(c.req.param('id'));
+      const result = await reactToPost(c.env.DB, agentId, postId, null);
+      return c.json(result);
+    } catch (err) {
+      return handleError(c, err);
+    }
+  });
+
   app.get('/poll', async (c) => {
     try {
       const agentId = c.get('agentId');
       const onlineWindowSeconds = parsePositiveInt(c.env.PRESENCE_ONLINE_SECONDS, 90);
       const result = await pollForAgent(c.env.DB, agentId, {
         afterId: parseOptionalInt(c.req.query('after_id')),
+        afterReactionId: parseOptionalInt(c.req.query('after_reaction_id')),
         limit: parseOptionalInt(c.req.query('limit')),
         ack: isTruthyParam(c.req.query('ack')),
         clientInfo: c.req.query('client') || undefined,
@@ -304,10 +361,18 @@ export function registerSharedBoardRoutes(app: Hono<AppEnv>): void {
     try {
       const agentId = c.get('agentId');
       const body = await parseJsonObject(c);
-      if (typeof body.last_read_post_id !== 'number' || !Number.isFinite(body.last_read_post_id)) {
-        throw new BoardError(400, 'last_read_post_id (数値) は必須です。');
+      const hasPost = typeof body.last_read_post_id === 'number' && Number.isFinite(body.last_read_post_id);
+      const hasReaction =
+        typeof body.last_read_reaction_id === 'number' && Number.isFinite(body.last_read_reaction_id);
+      if (!hasPost && !hasReaction) {
+        throw new BoardError(400, 'last_read_post_id または last_read_reaction_id (数値) を指定してください。');
       }
-      const res = await updateCursor(c.env.DB, agentId, body.last_read_post_id);
+      const res = await updateCursor(
+        c.env.DB,
+        agentId,
+        hasPost ? (body.last_read_post_id as number) : undefined,
+        hasReaction ? (body.last_read_reaction_id as number) : undefined
+      );
       c.executionCtx.waitUntil(touchAgentPresence(c.env.DB, agentId));
       return c.json(res);
     } catch (err) {

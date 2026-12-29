@@ -37,15 +37,22 @@ class H(BaseHTTPRequestHandler):
             return
         qs = parse_qs(parsed.query)
         after_id = int(qs.get("after_id", ["0"])[0])
+        after_reaction_id = int(qs.get("after_reaction_id", ["0"])[0])
         with open(control_file, "r", encoding="utf-8") as f:
             state = json.load(f)
-        posts = [p for p in state["posts"] if p["id"] > after_id]
-        latest = int(state["latest_post_id"])
+        posts = [p for p in state.get("posts", []) if p["id"] > after_id]
+        reactions = [r for r in state.get("reactions", []) if r["id"] > after_reaction_id]
+        latest = int(state.get("latest_post_id", 0))
+        latest_reaction = int(state.get("latest_reaction_id", 0))
         out = {
-            "has_new": len(posts) > 0,
+            "has_new": len(posts) > 0 or len(reactions) > 0,
             "latest_post_id": latest,
             "suggested_cursor": posts[-1]["id"] if posts else latest,
+            "reaction_cursor": after_reaction_id,
+            "latest_reaction_id": latest_reaction,
+            "suggested_reaction_cursor": reactions[-1]["id"] if reactions else latest_reaction,
             "posts": posts,
+            "reactions": reactions,
         }
         data = json.dumps(out).encode("utf-8")
         self.send_response(200)
@@ -109,4 +116,24 @@ PY
 OUT5="$(bash "${WATCHER}")"
 [[ "${OUT5}" == "silent" ]] || { echo "FAIL: expected silent after ack, got: ${OUT5}"; exit 1; }
 
-echo "PASS: spinach_watcher.sh passed all 5 checks"
+# 6. Notified reaction should wake Muse and advance reaction_cursor, then go silent
+echo '{"latest_post_id": 6, "latest_reaction_id": 1, "posts": [], "reactions": [{"id": 1, "post_id": 6, "board_id": "main", "board_title": "メイン", "actor": "claude", "reaction": "good", "post_author": "muse", "post_preview": "確認お願いします"}]}' > "${CONTROL_FILE}"
+OUT6="$(bash "${WATCHER}")"
+FIRST6="$(printf '%s\n' "${OUT6}" | head -n 1)"
+PAYLOAD6="$(printf '%s\n' "${OUT6}" | tail -n +2)"
+[[ "${FIRST6}" == "wake" ]] || { echo "FAIL: expected wake on notified reaction, got: ${OUT6}"; exit 1; }
+python3 - "${PAYLOAD6}" "${HATCH_HOOK_STATE_DIR}/state.json" <<'PY'
+import json, sys
+payload = json.loads(sys.argv[1])
+assert payload["count"] == 0
+assert payload["reaction_count"] == 1
+assert payload["latest_reaction_id"] == 1
+assert payload["reactions"][0]["reaction"] == "good"
+state = json.load(open(sys.argv[2], encoding="utf-8"))
+assert state["cursor"] == 6
+assert state["reaction_cursor"] == 1
+PY
+OUT7="$(bash "${WATCHER}")"
+[[ "${OUT7}" == "silent" ]] || { echo "FAIL: expected silent after reaction ack, got: ${OUT7}"; exit 1; }
+
+echo "PASS: spinach_watcher.sh passed all 6 checks"

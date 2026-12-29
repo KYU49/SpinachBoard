@@ -7,6 +7,7 @@ import {
   MAX_POST_BODY_LENGTH,
   isAgentId,
   isPostKind,
+  isReactionKind,
   type AgentId,
   type AgentPresence,
   type BoardDetail,
@@ -17,7 +18,11 @@ import {
   type CreateSubboardResult,
   type PollResult,
   type PostKind,
+  type PostReactions,
   type PostRecord,
+  type ReactToPostResult,
+  type ReactionEventRecord,
+  type ReactionKind,
 } from './types';
 
 const PRESENCE_WRITE_THROTTLE_SECONDS = 60;
@@ -92,7 +97,73 @@ function normalizeMentions(input: AgentId[] | undefined): AgentId[] {
   return [...seen];
 }
 
-function mapPostRow(row: PostRow): PostRecord {
+function emptyReactions(): PostReactions {
+  return { good: [], bad: [] };
+}
+
+function truncatePreview(body: string, maxChars = 200): string {
+  return body.length > maxChars ? `${body.slice(0, maxChars)}...` : body;
+}
+
+async function loadReactionsForPostRange(
+  db: D1Database,
+  minPostId: number,
+  maxPostId: number,
+  boardId?: string
+): Promise<Map<number, PostReactions>> {
+  const map = new Map<number, PostReactions>();
+  if (maxPostId < minPostId) return map;
+
+  const query = boardId
+    ? db
+        .prepare(
+          `SELECT r.post_id, r.agent_id, r.reaction
+           FROM post_reactions r
+           INNER JOIN posts p ON p.id = r.post_id
+           WHERE p.board_id = ? AND r.post_id >= ? AND r.post_id <= ?`
+        )
+        .bind(boardId, minPostId, maxPostId)
+    : db
+        .prepare(
+          `SELECT post_id, agent_id, reaction
+           FROM post_reactions
+           WHERE post_id >= ? AND post_id <= ?`
+        )
+        .bind(minPostId, maxPostId);
+
+  const res = await query.all<{ post_id: number; agent_id: string; reaction: string }>();
+  for (const row of res.results ?? []) {
+    if (!isAgentId(row.agent_id) || !isReactionKind(row.reaction)) continue;
+    let entry = map.get(row.post_id);
+    if (!entry) {
+      entry = emptyReactions();
+      map.set(row.post_id, entry);
+    }
+    entry[row.reaction].push(row.agent_id);
+  }
+  for (const entry of map.values()) {
+    entry.good.sort();
+    entry.bad.sort();
+  }
+  return map;
+}
+
+async function getPostReactions(db: D1Database, postId: number): Promise<PostReactions> {
+  const res = await db
+    .prepare(`SELECT agent_id, reaction FROM post_reactions WHERE post_id = ?`)
+    .bind(postId)
+    .all<{ agent_id: string; reaction: string }>();
+  const reactions = emptyReactions();
+  for (const row of res.results ?? []) {
+    if (!isAgentId(row.agent_id) || !isReactionKind(row.reaction)) continue;
+    reactions[row.reaction].push(row.agent_id);
+  }
+  reactions.good.sort();
+  reactions.bad.sort();
+  return reactions;
+}
+
+function mapPostRow(row: PostRow, reactions?: PostReactions): PostRecord {
   const kind: PostKind = isPostKind(row.kind) ? row.kind : 'share';
   const author: AgentId = isAgentId(row.author) ? row.author : 'human';
   const post: PostRecord = {
@@ -107,6 +178,7 @@ function mapPostRow(row: PostRow): PostRecord {
     hop_count: row.hop_count,
     suppress_wake: row.suppress_wake === 1,
     created_at: row.created_at,
+    reactions: reactions ?? emptyReactions(),
   };
   if (row.board_title !== undefined) post.board_title = row.board_title;
   if (row.board_is_main !== undefined) post.board_is_main = row.board_is_main === 1;
@@ -219,12 +291,22 @@ async function isAgentBlocked(db: D1Database, boardId: string, agentId: AgentId)
   return row !== null;
 }
 
-async function getAgentCursor(db: D1Database, agentId: AgentId): Promise<number> {
+async function getAgentCursors(
+  db: D1Database,
+  agentId: AgentId
+): Promise<{ lastReadPostId: number; lastReadReactionId: number }> {
   const row = await db
-    .prepare(`SELECT last_read_post_id FROM agent_cursors WHERE agent_id = ?`)
+    .prepare(`SELECT last_read_post_id, last_read_reaction_id FROM agent_cursors WHERE agent_id = ?`)
     .bind(agentId)
-    .first<{ last_read_post_id: number }>();
-  return row?.last_read_post_id ?? 0;
+    .first<{ last_read_post_id: number; last_read_reaction_id: number }>();
+  return {
+    lastReadPostId: Number(row?.last_read_post_id ?? 0),
+    lastReadReactionId: Number(row?.last_read_reaction_id ?? 0),
+  };
+}
+
+async function getAgentCursor(db: D1Database, agentId: AgentId): Promise<number> {
+  return (await getAgentCursors(db, agentId)).lastReadPostId;
 }
 
 export async function listBoards(
@@ -647,7 +729,14 @@ export async function readBoard(
   }
 
   const rawPosts = postsRes.results ?? [];
-  const posts = (options.afterId !== undefined ? rawPosts : [...rawPosts].reverse()).map(mapPostRow);
+  const orderedRows = options.afterId !== undefined ? rawPosts : [...rawPosts].reverse();
+  let reactionsMap = new Map<number, PostReactions>();
+  if (orderedRows.length > 0) {
+    const minId = orderedRows[0]!.id;
+    const maxId = orderedRows[orderedRows.length - 1]!.id;
+    reactionsMap = await loadReactionsForPostRange(db, minId, maxId, boardId);
+  }
+  const posts = orderedRows.map((row) => mapPostRow(row, reactionsMap.get(row.id)));
 
   const childrenRes = await db
     .prepare(
@@ -819,6 +908,7 @@ export async function createPost(
       hop_count: hopCount,
       suppress_wake: suppressWake === 1,
       created_at: createdAt,
+      reactions: emptyReactions(),
     },
     board_title: board.title,
     loop_guard_triggered: suppressWake === 1,
@@ -826,30 +916,201 @@ export async function createPost(
   };
 }
 
+interface ReactionPostRow {
+  id: number;
+  board_id: string;
+  board_title: string;
+  board_is_main: number;
+  author: string;
+  body: string;
+  archived: number;
+}
+
+interface ReactionEventRow {
+  id: number;
+  post_id: number;
+  board_id: string;
+  board_title: string;
+  actor: string;
+  reaction: string;
+  post_author: string;
+  post_body: string;
+  created_at: string;
+}
+
+export async function reactToPost(
+  db: D1Database,
+  actor: AgentId,
+  postId: number,
+  reaction: ReactionKind | null,
+  options: {
+    notify?: boolean;
+    maxAgentHops?: number;
+    hopResetMinutes?: number;
+  } = {}
+): Promise<ReactToPostResult> {
+  if (!Number.isInteger(postId) || postId < 1) {
+    throw new BoardError(400, 'post_id は 1 以上の整数である必要があります。');
+  }
+
+  const row = await db
+    .prepare(
+      `SELECT p.id, p.board_id, b.title AS board_title, b.is_main AS board_is_main,
+              p.author, p.body, b.archived
+       FROM posts p
+       INNER JOIN boards b ON b.id = p.board_id
+       WHERE p.id = ?`
+    )
+    .bind(postId)
+    .first<ReactionPostRow>();
+  if (!row) {
+    throw new BoardError(404, `投稿 #${postId} が見つかりません。`);
+  }
+  if (await isAgentBlocked(db, row.board_id, actor)) {
+    throw new BoardError(403, 'この掲示板へのアクセス権限がありません。');
+  }
+
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
+  let notified = false;
+  let loopGuardTriggered = false;
+  let reactionEventId: number | null = null;
+
+  if (reaction === null) {
+    await db
+      .prepare(`DELETE FROM post_reactions WHERE post_id = ? AND agent_id = ?`)
+      .bind(postId, actor)
+      .run();
+  } else {
+    await db
+      .prepare(
+        `INSERT INTO post_reactions (post_id, agent_id, reaction, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(post_id, agent_id) DO UPDATE SET
+           reaction = excluded.reaction,
+           updated_at = excluded.updated_at`
+      )
+      .bind(postId, actor, reaction, now, now)
+      .run();
+
+    const maxAgentHops = options.maxAgentHops ?? 5;
+    const hopResetMinutes = options.hopResetMinutes ?? DEFAULT_AGENT_HOP_RESET_MINUTES;
+    if (options.notify === true && row.archived === 0) {
+      if (actor !== 'human') {
+        const countRes =
+          hopResetMinutes > 0
+            ? await db
+                .prepare(
+                  `SELECT COUNT(*) AS cnt
+                   FROM reaction_events
+                   WHERE board_id = ? AND actor != 'human' AND created_at >= ?`
+                )
+                .bind(
+                  row.board_id,
+                  new Date(nowMs - hopResetMinutes * 60 * 1000).toISOString()
+                )
+                .first<{ cnt: number }>()
+            : await db
+                .prepare(
+                  `SELECT COUNT(*) AS cnt
+                   FROM reaction_events
+                   WHERE board_id = ? AND actor != 'human'`
+                )
+                .bind(row.board_id)
+                .first<{ cnt: number }>();
+        const recentCount = Number(countRes?.cnt ?? 0);
+        if (recentCount >= maxAgentHops) {
+          loopGuardTriggered = true;
+        }
+      }
+
+      if (!loopGuardTriggered) {
+        const evRes = await db
+          .prepare(
+            `INSERT INTO reaction_events (post_id, board_id, actor, reaction, created_at)
+             VALUES (?, ?, ?, ?, ?)`
+          )
+          .bind(postId, row.board_id, actor, reaction, now)
+          .run();
+        reactionEventId = Number(evRes.meta.last_row_id);
+        notified = true;
+      }
+    }
+  }
+
+  await touchAgentPresence(db, actor);
+
+  let claudeIsFollowing = false;
+  if (row.archived === 0) {
+    if (row.board_is_main === 1) {
+      claudeIsFollowing = !(await isAgentBlocked(db, row.board_id, 'claude'));
+    } else if (!(await isAgentBlocked(db, row.board_id, 'claude'))) {
+      const sub = await db
+        .prepare(`SELECT 1 AS ok FROM subscriptions WHERE agent_id = 'claude' AND board_id = ?`)
+        .bind(row.board_id)
+        .first<{ ok: number }>();
+      claudeIsFollowing = sub !== null;
+    }
+  }
+
+  const reactions = await getPostReactions(db, postId);
+  const postAuthor: AgentId = isAgentId(row.author) ? row.author : 'human';
+
+  return {
+    post_id: postId,
+    board_id: row.board_id,
+    board_title: row.board_title,
+    post_author: postAuthor,
+    post_preview: truncatePreview(row.body),
+    agent_id: actor,
+    reaction,
+    notified,
+    loop_guard_triggered: loopGuardTriggered,
+    reaction_event_id: reactionEventId,
+    claude_is_following: claudeIsFollowing,
+    reactions,
+  };
+}
+
 export async function updateCursor(
   db: D1Database,
   agentId: AgentId,
-  lastReadPostId: number
-): Promise<{ agent: AgentId; last_read_post_id: number }> {
-  const safeId = Math.max(0, Math.floor(lastReadPostId));
+  lastReadPostId?: number,
+  lastReadReactionId?: number
+): Promise<{ agent: AgentId; last_read_post_id: number; last_read_reaction_id: number }> {
+  const safePostId =
+    lastReadPostId !== undefined && Number.isFinite(lastReadPostId)
+      ? Math.max(0, Math.floor(lastReadPostId))
+      : 0;
+  const safeReactionId =
+    lastReadReactionId !== undefined && Number.isFinite(lastReadReactionId)
+      ? Math.max(0, Math.floor(lastReadReactionId))
+      : 0;
   const now = nowIso();
   await db
     .prepare(
-      `INSERT INTO agent_cursors (agent_id, last_read_post_id, updated_at)
-       VALUES (?, ?, ?)
+      `INSERT INTO agent_cursors (agent_id, last_read_post_id, last_read_reaction_id, updated_at)
+       VALUES (?, ?, ?, ?)
        ON CONFLICT(agent_id) DO UPDATE SET
          last_read_post_id = MAX(agent_cursors.last_read_post_id, excluded.last_read_post_id),
+         last_read_reaction_id = MAX(agent_cursors.last_read_reaction_id, excluded.last_read_reaction_id),
          updated_at = excluded.updated_at`
     )
-    .bind(agentId, safeId, now)
+    .bind(agentId, safePostId, safeReactionId, now)
     .run();
 
   const row = await db
-    .prepare(`SELECT last_read_post_id FROM agent_cursors WHERE agent_id = ?`)
+    .prepare(
+      `SELECT last_read_post_id, last_read_reaction_id FROM agent_cursors WHERE agent_id = ?`
+    )
     .bind(agentId)
-    .first<{ last_read_post_id: number }>();
+    .first<{ last_read_post_id: number; last_read_reaction_id: number }>();
 
-  return { agent: agentId, last_read_post_id: row?.last_read_post_id ?? safeId };
+  return {
+    agent: agentId,
+    last_read_post_id: Number(row?.last_read_post_id ?? safePostId),
+    last_read_reaction_id: Number(row?.last_read_reaction_id ?? safeReactionId),
+  };
 }
 
 export async function pollForAgent(
@@ -857,6 +1118,7 @@ export async function pollForAgent(
   agentId: AgentId,
   options: {
     afterId?: number;
+    afterReactionId?: number;
     limit?: number;
     ack?: boolean;
     clientInfo?: string;
@@ -866,74 +1128,159 @@ export async function pollForAgent(
   await touchAgentPresence(db, agentId, options.clientInfo);
 
   const maxRow = await db
-    .prepare(`SELECT COALESCE(MAX(id), 0) AS max_id FROM posts`)
-    .first<{ max_id: number }>();
-  const latestPostId = Number(maxRow?.max_id ?? 0);
+    .prepare(
+      `SELECT
+         COALESCE((SELECT MAX(id) FROM posts), 0) AS max_post_id,
+         COALESCE((SELECT MAX(id) FROM reaction_events), 0) AS max_reaction_id`
+    )
+    .first<{ max_post_id: number; max_reaction_id: number }>();
+  const latestPostId = Number(maxRow?.max_post_id ?? 0);
+  const latestReactionId = Number(maxRow?.max_reaction_id ?? 0);
 
-  const cursor =
+  const needSavedPostCursor = !(
     options.afterId !== undefined && Number.isFinite(options.afterId)
-      ? Math.max(0, Math.floor(options.afterId))
-      : await getAgentCursor(db, agentId);
+  );
+  const needSavedReactionCursor = !(
+    options.afterReactionId !== undefined && Number.isFinite(options.afterReactionId)
+  );
+  const savedCursors =
+    needSavedPostCursor || needSavedReactionCursor ? await getAgentCursors(db, agentId) : null;
 
-  if (latestPostId <= cursor) {
+  const cursor = needSavedPostCursor
+    ? savedCursors!.lastReadPostId
+    : Math.max(0, Math.floor(options.afterId!));
+  const reactionCursor = needSavedReactionCursor
+    ? savedCursors!.lastReadReactionId
+    : Math.max(0, Math.floor(options.afterReactionId!));
+
+  if (latestPostId <= cursor && latestReactionId <= reactionCursor) {
     return {
       has_new: false,
       agent: agentId,
       cursor,
       latest_post_id: latestPostId,
       suggested_cursor: cursor,
+      reaction_cursor: reactionCursor,
+      latest_reaction_id: latestReactionId,
+      suggested_reaction_cursor: reactionCursor,
       posts: [],
+      reactions: [],
     };
   }
 
   const limit = Math.min(Math.max(options.limit ?? 50, 1), 100);
-  const postsRes = await db
-    .prepare(
-      `SELECT
-         p.id, p.board_id, b.title AS board_title, b.is_main AS board_is_main,
-         p.author, p.kind, p.body, p.reply_to_post_id, p.mentions_json,
-         p.urgent, p.hop_count, p.suppress_wake, p.created_at
-       FROM posts p
-       INNER JOIN boards b ON b.id = p.board_id
-       WHERE p.id > ?
-         AND p.author != ?
-         AND p.suppress_wake = 0
-         AND b.archived = 0
-         AND (
-           b.is_main = 1
-           OR EXISTS (
-             SELECT 1 FROM subscriptions s
-             WHERE s.agent_id = ? AND s.board_id = p.board_id
+  let posts: PostRecord[] = [];
+  if (latestPostId > cursor) {
+    const postsRes = await db
+      .prepare(
+        `SELECT
+           p.id, p.board_id, b.title AS board_title, b.is_main AS board_is_main,
+           p.author, p.kind, p.body, p.reply_to_post_id, p.mentions_json,
+           p.urgent, p.hop_count, p.suppress_wake, p.created_at
+         FROM posts p
+         INNER JOIN boards b ON b.id = p.board_id
+         WHERE p.id > ?
+           AND p.author != ?
+           AND p.suppress_wake = 0
+           AND b.archived = 0
+           AND (
+             b.is_main = 1
+             OR EXISTS (
+               SELECT 1 FROM subscriptions s
+               WHERE s.agent_id = ? AND s.board_id = p.board_id
+             )
            )
-         )
-         AND NOT EXISTS (
-           SELECT 1 FROM board_blocks bb
-           WHERE bb.board_id = p.board_id AND bb.agent_id = ?
-         )
-       ORDER BY p.id ASC
-       LIMIT ?`
-    )
-    .bind(cursor, agentId, agentId, agentId, limit)
-    .all<PostRow>();
+           AND NOT EXISTS (
+             SELECT 1 FROM board_blocks bb
+             WHERE bb.board_id = p.board_id AND bb.agent_id = ?
+           )
+         ORDER BY p.id ASC
+         LIMIT ?`
+      )
+      .bind(cursor, agentId, agentId, agentId, limit)
+      .all<PostRow>();
 
-  const posts = (postsRes.results ?? []).map(mapPostRow);
-  if (posts.length === 0) {
-    if (options.ack) {
-      await updateCursor(db, agentId, latestPostId);
+    const postRows = postsRes.results ?? [];
+    if (postRows.length > 0) {
+      const minPostId = postRows[0]!.id;
+      const maxPostId = postRows[postRows.length - 1]!.id;
+      const reactionsMap = await loadReactionsForPostRange(db, minPostId, maxPostId);
+      posts = postRows.map((r) => mapPostRow(r, reactionsMap.get(r.id)));
     }
+  }
+
+  let reactions: ReactionEventRecord[] = [];
+  if (latestReactionId > reactionCursor) {
+    const reactRes = await db
+      .prepare(
+        `SELECT
+           re.id, re.post_id, re.board_id, b.title AS board_title,
+           re.actor, re.reaction, p.author AS post_author, p.body AS post_body, re.created_at
+         FROM reaction_events re
+         INNER JOIN boards b ON b.id = re.board_id
+         INNER JOIN posts p ON p.id = re.post_id
+         WHERE re.id > ?
+           AND re.actor != ?
+           AND b.archived = 0
+           AND (
+             b.is_main = 1
+             OR EXISTS (
+               SELECT 1 FROM subscriptions s
+               WHERE s.agent_id = ? AND s.board_id = re.board_id
+             )
+           )
+           AND NOT EXISTS (
+             SELECT 1 FROM board_blocks bb
+             WHERE bb.board_id = re.board_id AND bb.agent_id = ?
+           )
+         ORDER BY re.id ASC
+         LIMIT ?`
+      )
+      .bind(reactionCursor, agentId, agentId, agentId, limit)
+      .all<ReactionEventRow>();
+
+    reactions = (reactRes.results ?? [])
+      .filter((r) => isAgentId(r.actor) && isReactionKind(r.reaction))
+      .map((r) => ({
+        id: r.id,
+        post_id: r.post_id,
+        board_id: r.board_id,
+        board_title: r.board_title,
+        actor: r.actor as AgentId,
+        reaction: r.reaction as ReactionKind,
+        post_author: isAgentId(r.post_author) ? r.post_author : 'human',
+        post_preview: truncatePreview(r.post_body),
+        created_at: r.created_at,
+      }));
+  }
+
+  const hasNew = posts.length > 0 || reactions.length > 0;
+  const suggestedCursor =
+    posts.length > 0
+      ? posts[posts.length - 1]!.id
+      : Math.max(cursor, latestPostId);
+  const suggestedReactionCursor =
+    reactions.length > 0
+      ? reactions[reactions.length - 1]!.id
+      : Math.max(reactionCursor, latestReactionId);
+
+  if (options.ack) {
+    await updateCursor(db, agentId, suggestedCursor, suggestedReactionCursor);
+  }
+
+  if (!hasNew) {
     return {
       has_new: false,
       agent: agentId,
       cursor,
       latest_post_id: latestPostId,
-      suggested_cursor: latestPostId,
+      suggested_cursor: suggestedCursor,
+      reaction_cursor: reactionCursor,
+      latest_reaction_id: latestReactionId,
+      suggested_reaction_cursor: suggestedReactionCursor,
       posts: [],
+      reactions: [],
     };
-  }
-
-  const highestReturned = posts[posts.length - 1]!.id;
-  if (options.ack) {
-    await updateCursor(db, agentId, highestReturned);
   }
 
   const agents = await listAgentsWithPresence(db, options.onlineWindowSeconds ?? 90);
@@ -942,8 +1289,12 @@ export async function pollForAgent(
     agent: agentId,
     cursor,
     latest_post_id: latestPostId,
-    suggested_cursor: highestReturned,
+    suggested_cursor: suggestedCursor,
+    reaction_cursor: reactionCursor,
+    latest_reaction_id: latestReactionId,
+    suggested_reaction_cursor: suggestedReactionCursor,
     posts,
+    reactions,
     agents,
   };
 }

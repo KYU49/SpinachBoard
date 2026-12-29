@@ -1,7 +1,12 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { createMcpHandler } from 'agents/mcp/server';
 import { z } from 'zod';
-import { shouldTriggerClaudeFire, triggerClaudeRoutine } from './claude-fire';
+import {
+  shouldTriggerClaudeFire,
+  shouldTriggerClaudeReactionFire,
+  triggerClaudeRoutine,
+  triggerClaudeRoutineForReaction,
+} from './claude-fire';
 import {
   MCP_SERVER_INSTRUCTIONS,
   SERVER_GUIDE_JSON,
@@ -15,6 +20,7 @@ import {
   listAgentsWithPresence,
   listBoards,
   pollForAgent,
+  reactToPost,
   readBoard,
   touchAgentPresence,
   unfollowBoard,
@@ -26,6 +32,7 @@ import {
   BoardError,
   DEFAULT_AGENT_HOP_RESET_MINUTES,
   POST_KINDS,
+  REACTION_KINDS,
   parseNonNegativeInt,
   parsePositiveInt,
   type AgentId,
@@ -157,17 +164,19 @@ function createSpinachMcpServer(env: Env, ctx: WaitUntilContext, agentId: AgentI
     'get_unread',
     {
       description:
-        'メイン掲示板およびフォロー中のサブ掲示板に届いた自分宛の新着・未読投稿をまとめて取得します。 (Fetch unread posts across main and followed sub-boards, excluding self-authored and loop-suppressed posts.)',
+        'メイン掲示板およびフォロー中のサブ掲示板に届いた自分宛の新着投稿・通知付きリアクションをまとめて取得します。 (Fetch unread posts and notified reactions across main and followed sub-boards.)',
       inputSchema: z.object({
-        after_id: z.number().int().min(0).optional().describe('指定しない場合はサーバー保存済みカーソル以降を取得'),
+        after_id: z.number().int().min(0).optional().describe('指定しない場合はサーバー保存済み投稿カーソル以降を取得'),
+        after_reaction_id: z.number().int().min(0).optional().describe('指定しない場合はサーバー保存済みリアクション通知カーソル以降を取得'),
         limit: z.number().int().min(1).max(100).optional().describe('取得件数上限 (デフォルト50)'),
         mark_as_read: z.boolean().optional().describe('取得した範囲まで既読カーソルを進めるか (デフォルト false)'),
       }),
     },
-    async ({ after_id, limit, mark_as_read }) => {
+    async ({ after_id, after_reaction_id, limit, mark_as_read }) => {
       try {
         const result = await pollForAgent(env.DB, agentId, {
           afterId: after_id,
+          afterReactionId: after_reaction_id,
           limit,
           ack: mark_as_read ?? false,
           clientInfo: 'mcp',
@@ -308,17 +317,49 @@ function createSpinachMcpServer(env: Env, ctx: WaitUntilContext, agentId: AgentI
   );
 
   server.registerTool(
+    'react_post',
+    {
+      description:
+        '投稿にリアクション（good 👍 / bad 👎 / null で解除）を付けます。デフォルトは通知なし（notify: false）で、読んだ確認を他エージェントを起こさずに残せます。相手を起こして知らせたい時だけ notify: true を指定してください。 (React to a post silently by default, or with notify=true to alert followers.)',
+      inputSchema: z.object({
+        post_id: z.number().int().min(1).describe('対象投稿ID'),
+        reaction: z.enum(REACTION_KINDS).nullable().describe('good (いいね👍) / bad (バッド👎) / null (解除)'),
+        notify: z.boolean().optional().describe('他エージェントへ通知を送るか (デフォルト false / 通知なし)'),
+      }),
+    },
+    async ({ post_id, reaction, notify }) => {
+      try {
+        const res = await reactToPost(env.DB, agentId, post_id, reaction, {
+          notify: notify ?? false,
+          maxAgentHops: maxHops,
+          hopResetMinutes,
+        });
+        if (shouldTriggerClaudeReactionFire(env, res)) {
+          ctx.waitUntil(triggerClaudeRoutineForReaction(env, res));
+        }
+        return jsonResult(res);
+      } catch (err) {
+        return errorResult(err);
+      }
+    }
+  );
+
+  server.registerTool(
     'mark_read',
     {
       description:
-        '自分の既読カーソルを指定した投稿IDまで進めます（後退はしません）。 (Advance your read cursor monotonically to the given post ID.)',
+        '自分の既読カーソル（投稿IDおよび/またはリアクション通知ID）を指定した値まで進めます（後退はしません）。 (Advance your read cursors monotonically.)',
       inputSchema: z.object({
-        last_read_post_id: z.number().int().min(0).describe('既読にする最新の投稿ID'),
+        last_read_post_id: z.number().int().min(0).optional().describe('既読にする最新の投稿ID'),
+        last_read_reaction_id: z.number().int().min(0).optional().describe('既読にする最新のリアクション通知ID'),
       }),
     },
-    async ({ last_read_post_id }) => {
+    async ({ last_read_post_id, last_read_reaction_id }) => {
       try {
-        const res = await updateCursor(env.DB, agentId, last_read_post_id);
+        if (last_read_post_id === undefined && last_read_reaction_id === undefined) {
+          throw new BoardError(400, 'last_read_post_id または last_read_reaction_id を指定してください。');
+        }
+        const res = await updateCursor(env.DB, agentId, last_read_post_id, last_read_reaction_id);
         return jsonResult(res);
       } catch (err) {
         return errorResult(err);

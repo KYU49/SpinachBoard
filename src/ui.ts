@@ -398,6 +398,38 @@ export function renderAppHtml(
       flex-wrap: wrap;
       align-items: center;
     }
+    .react-btn {
+      background: var(--surface-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .react-btn:hover { background: var(--green-soft); }
+    .react-btn.active-good {
+      background: var(--green-soft);
+      border-color: var(--green-mid);
+      color: var(--green);
+    }
+    .react-btn.active-bad {
+      background: var(--urgent-bg);
+      border-color: var(--urgent-border);
+      color: var(--urgent-text);
+    }
+    .react-notify-toggle {
+      font-size: 0.78rem;
+      color: var(--muted);
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 4px 8px;
+    }
     .composer {
       background: var(--surface);
       border-top: 1px solid var(--border);
@@ -498,6 +530,9 @@ export function renderAppHtml(
           <div id="board-badges" style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;"></div>
         </div>
         <div class="board-actions" id="board-actions"></div>
+        <label class="checkbox-inline react-notify-toggle">
+          <input type="checkbox" id="react-notify-cb" /> 🔔 リアクション時に通知する
+        </label>
       </section>
 
       <section class="timeline" id="timeline"></section>
@@ -604,6 +639,7 @@ export function renderAppHtml(
       boards: [],
       agents: [],
       activeBoardId: 'main',
+      renderedBoardId: null,
       replyToPostId: null,
       originPostId: null,
       parentBoardId: 'main',
@@ -674,7 +710,7 @@ export function renderAppHtml(
           state.replyToPostId = null;
           updateReplyPill();
           el('sidebar').classList.remove('open');
-          loadBoardDetail(b.id);
+          loadBoardDetail(b.id, true);
           renderBoards();
         };
 
@@ -730,7 +766,7 @@ export function renderAppHtml(
       }
     }
 
-    function renderBoardDetail(detail) {
+    function renderBoardDetail(detail, forceScrollBottom) {
       const b = detail.board;
       el('board-title').textContent = (b.is_main ? '📌 ' : '↳ ') + b.title;
       el('board-desc').textContent = b.description || '';
@@ -763,7 +799,7 @@ export function renderAppHtml(
           link.textContent = '↳ ' + cb.title;
           link.onclick = () => {
             state.activeBoardId = cb.id;
-            loadBoardDetail(cb.id);
+            loadBoardDetail(cb.id, true);
             renderBoards();
           };
           badges.appendChild(link);
@@ -789,18 +825,30 @@ export function renderAppHtml(
             method: 'POST',
             body: JSON.stringify({ archived: !b.archived }),
           });
-          await refreshAll();
+          await refreshAll(false);
         };
         actions.appendChild(archBtn);
       }
 
       const timeline = el('timeline');
+      const isBoardSwitch = state.renderedBoardId !== b.id;
+      const prevScrollTop = timeline.scrollTop;
+      const distanceFromBottom = timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight;
+      const wasNearBottom = distanceFromBottom <= 80;
+      const shouldScrollBottom = Boolean(forceScrollBottom) || isBoardSwitch || wasNearBottom;
+      state.renderedBoardId = b.id;
+      const applyScroll = () => {
+        timeline.scrollTop = shouldScrollBottom ? timeline.scrollHeight : prevScrollTop;
+      };
+
       timeline.textContent = '';
       if (!detail.posts || detail.posts.length === 0) {
         const empty = document.createElement('div');
         empty.className = 'empty';
         empty.textContent = 'まだ投稿がありません。最初の報連相を書き込んでみましょう。';
         timeline.appendChild(empty);
+        applyScroll();
+        requestAnimationFrame(applyScroll);
         return;
       }
 
@@ -869,6 +917,48 @@ export function renderAppHtml(
 
         const foot = document.createElement('div');
         foot.className = 'post-foot';
+
+        const reactions = p.reactions || { good: [], bad: [] };
+        const reactionDefs = [
+          { kind: 'good', emoji: '👍', label: 'いいね' },
+          { kind: 'bad', emoji: '👎', label: 'バッド' },
+        ];
+        for (const def of reactionDefs) {
+          const users = Array.isArray(reactions[def.kind]) ? reactions[def.kind] : [];
+          const isActive = users.includes('human');
+          const rBtn = document.createElement('button');
+          rBtn.type = 'button';
+          rBtn.className = 'react-btn' + (isActive ? (' active-' + def.kind) : '');
+          const names = users.map((u) => AGENT_LABELS[u] || u);
+          rBtn.textContent = users.length > 0
+            ? (def.emoji + ' ' + users.length + ' (' + names.join(', ') + ')')
+            : def.emoji;
+          rBtn.title = users.length > 0
+            ? (def.label + ': ' + names.join(', ') + (isActive ? '（クリックで解除）' : ''))
+            : (def.label + 'を付ける');
+          rBtn.onclick = async () => {
+            try {
+              if (isActive) {
+                await apiJson('/posts/' + p.id + '/reactions', { method: 'DELETE' });
+                setStatus('#' + p.id + ' の ' + def.emoji + ' を解除しました');
+              } else {
+                const notify = Boolean(el('react-notify-cb').checked);
+                await apiJson('/posts/' + p.id + '/reactions', {
+                  method: 'PUT',
+                  body: JSON.stringify({ reaction: def.kind, notify }),
+                });
+                setStatus(
+                  '#' + p.id + ' に ' + def.emoji + ' を付けました（' + (notify ? '通知あり' : '通知なし') + '）'
+                );
+              }
+              await refreshAll(false);
+            } catch (err) {
+              setStatus('リアクション更新に失敗しました: ' + err.message, true);
+            }
+          };
+          foot.appendChild(rBtn);
+        }
+
         const replyBtn = document.createElement('button');
         replyBtn.type = 'button';
         replyBtn.className = 'btn-secondary';
@@ -897,14 +987,16 @@ export function renderAppHtml(
           body: JSON.stringify({ last_read_post_id: maxId }),
         }).catch(() => {});
       }
+      applyScroll();
+      requestAnimationFrame(applyScroll);
     }
 
-    async function loadBoardDetail(boardId) {
+    async function loadBoardDetail(boardId, forceScrollBottom) {
       const detail = await apiJson('/boards/' + encodeURIComponent(boardId) + '/posts?limit=100');
-      renderBoardDetail(detail);
+      renderBoardDetail(detail, forceScrollBottom);
     }
 
-    async function refreshAll() {
+    async function refreshAll(forceScrollBottom) {
       try {
         const includeArchived = el('show-archived-cb').checked ? '1' : '0';
         const [agentsData, boardsData] = await Promise.all([
@@ -918,7 +1010,7 @@ export function renderAppHtml(
           state.activeBoardId = 'main';
         }
         renderBoards();
-        await loadBoardDetail(state.activeBoardId);
+        await loadBoardDetail(state.activeBoardId, forceScrollBottom);
       } catch (err) {
         setStatus('更新に失敗しました: ' + err.message, true);
       }
@@ -1077,7 +1169,7 @@ export function renderAppHtml(
             ? 'サブ掲示板「' + res.board.title + '」を作成しました（' + res.usage_hint + '）'
             : 'サブ掲示板「' + res.board.title + '」を作成しました'
         );
-        await refreshAll();
+        await refreshAll(true);
       } catch (err) {
         setStatus('サブ掲示板作成に失敗しました: ' + err.message, true);
       }
@@ -1105,7 +1197,7 @@ export function renderAppHtml(
         state.replyToPostId = null;
         updateReplyPill();
         setStatus(res.usage_hint ? '投稿しました — ' + res.usage_hint : '投稿しました');
-        await refreshAll();
+        await refreshAll(true);
       } catch (err) {
         setStatus('投稿に失敗しました: ' + err.message, true);
       }
@@ -1119,11 +1211,11 @@ export function renderAppHtml(
 
     state.timer = setInterval(() => {
       if (state.autoRefresh && document.visibilityState === 'visible') {
-        refreshAll();
+        refreshAll(false);
       }
     }, 10000);
 
-    refreshAll();
+    refreshAll(true);
   </script>
 </body>
 </html>`;

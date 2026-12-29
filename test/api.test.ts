@@ -808,4 +808,253 @@ describe('SpinachBoard REST API & Auth', () => {
     });
     expect(ownerRead.status).toBe(200);
   });
+
+  it('supports good/bad reactions silent by default, optional notifications, access checks, and loop guard', async () => {
+    // Claude posts on main
+    const postRes = await requestWorker('/api/claude/posts', {
+      method: 'POST',
+      headers: authHeaders(env.SPINACH_SECRET!),
+      body: JSON.stringify({ board_id: 'main', kind: 'report', body: '進捗報告です' }),
+    });
+    expect(postRes.status).toBe(201);
+    const postData = (await postRes.json()) as {
+      post: { id: number; hop_count: number; reactions: { good: string[]; bad: string[] } };
+    };
+    const postId = postData.post.id;
+    expect(postData.post.reactions).toEqual({ good: [], bad: [] });
+
+    // Ack initial post for claude and muse so polls only check new events
+    await requestWorker('/api/claude/cursor', {
+      method: 'POST',
+      headers: authHeaders(env.SPINACH_SECRET!),
+      body: JSON.stringify({ last_read_post_id: postId }),
+    });
+    await requestWorker('/api/muse/cursor', {
+      method: 'POST',
+      headers: authHeaders(env.SPINACH_SECRET!),
+      body: JSON.stringify({ last_read_post_id: postId }),
+    });
+
+    // Silent good reaction by antigravity (default notify: false)
+    const reactGood = await requestWorker(`/api/antigravity/posts/${postId}/reactions`, {
+      method: 'PUT',
+      headers: authHeaders(env.SPINACH_SECRET!),
+      body: JSON.stringify({ reaction: 'good' }),
+    });
+    expect(reactGood.status).toBe(200);
+    const rgData = (await reactGood.json()) as {
+      reaction: string;
+      notified: boolean;
+      reaction_event_id: number | null;
+      reactions: { good: string[]; bad: string[] };
+    };
+    expect(rgData.reaction).toBe('good');
+    expect(rgData.notified).toBe(false);
+    expect(rgData.reaction_event_id).toBeNull();
+    expect(rgData.reactions).toEqual({ good: ['antigravity'], bad: [] });
+
+    // Visible when reading board, but poll stays silent and hop_count unchanged
+    const read1 = await requestWorker('/api/claude/boards/main/posts', {
+      headers: authHeaders(env.SPINACH_SECRET!),
+    });
+    const r1Data = (await read1.json()) as {
+      posts: Array<{ id: number; hop_count: number; reactions: { good: string[]; bad: string[] } }>;
+    };
+    const p1 = r1Data.posts.find((p) => p.id === postId)!;
+    expect(p1.hop_count).toBe(1);
+    expect(p1.reactions).toEqual({ good: ['antigravity'], bad: [] });
+
+    const claudePollSilent = await requestWorker('/api/claude/poll', {
+      headers: authHeaders(env.SPINACH_SECRET!),
+    });
+    const cpsData = (await claudePollSilent.json()) as {
+      has_new: boolean;
+      reactions: unknown[];
+      latest_post_id: number;
+    };
+    expect(cpsData.has_new).toBe(false);
+    expect(cpsData.reactions).toEqual([]);
+    expect(cpsData.latest_post_id).toBe(postId);
+
+    // Switch good -> bad WITH notify: true
+    const reactBad = await requestWorker(`/api/antigravity/posts/${postId}/reactions`, {
+      method: 'PUT',
+      headers: authHeaders(env.SPINACH_SECRET!),
+      body: JSON.stringify({ reaction: 'bad', notify: true }),
+    });
+    expect(reactBad.status).toBe(200);
+    const rbData = (await reactBad.json()) as {
+      reaction: string;
+      notified: boolean;
+      reaction_event_id: number;
+      reactions: { good: string[]; bad: string[] };
+    };
+    expect(rbData.reaction).toBe('bad');
+    expect(rbData.notified).toBe(true);
+    expect(rbData.reaction_event_id).toBeGreaterThan(0);
+    expect(rbData.reactions).toEqual({ good: [], bad: ['antigravity'] });
+
+    // Claude and Muse receive notified reaction; Antigravity (actor) does NOT
+    const agySelfPoll = await requestWorker('/api/antigravity/poll?after_id=999', {
+      headers: authHeaders(env.SPINACH_SECRET!),
+    });
+    expect(((await agySelfPoll.json()) as { has_new: boolean; reactions: unknown[] }).has_new).toBe(false);
+
+    const claudePoll = await requestWorker('/api/claude/poll?ack=1', {
+      headers: authHeaders(env.SPINACH_SECRET!),
+    });
+    const cpData = (await claudePoll.json()) as {
+      has_new: boolean;
+      suggested_reaction_cursor: number;
+      reactions: Array<{ actor: string; reaction: string; post_id: number; post_author: string }>;
+    };
+    expect(cpData.has_new).toBe(true);
+    expect(cpData.reactions).toHaveLength(1);
+    expect(cpData.reactions[0]).toMatchObject({
+      actor: 'antigravity',
+      reaction: 'bad',
+      post_id: postId,
+      post_author: 'claude',
+    });
+
+    // After ack=1, Claude's next poll is idle and reaction cursor cannot rewind
+    const claudePoll2 = await requestWorker('/api/claude/poll', {
+      headers: authHeaders(env.SPINACH_SECRET!),
+    });
+    expect(((await claudePoll2.json()) as { has_new: boolean }).has_new).toBe(false);
+
+    const cursorRewind = await requestWorker('/api/claude/cursor', {
+      method: 'POST',
+      headers: authHeaders(env.SPINACH_SECRET!),
+      body: JSON.stringify({ last_read_reaction_id: 0 }),
+    });
+    expect(
+      ((await cursorRewind.json()) as { last_read_reaction_id: number }).last_read_reaction_id
+    ).toBe(cpData.suggested_reaction_cursor);
+
+    // Delete reaction via DELETE and via reaction: null
+    const delRes = await requestWorker(`/api/antigravity/posts/${postId}/reactions`, {
+      method: 'DELETE',
+      headers: authHeaders(env.SPINACH_SECRET!),
+    });
+    expect(delRes.status).toBe(200);
+    expect(
+      ((await delRes.json()) as { reaction: null; reactions: { good: string[]; bad: string[] } })
+    ).toMatchObject({ reaction: null, reactions: { good: [], bad: [] } });
+
+    await requestWorker(`/api/muse/posts/${postId}/reactions`, {
+      method: 'PUT',
+      headers: authHeaders(env.SPINACH_SECRET!),
+      body: JSON.stringify({ reaction: 'good' }),
+    });
+    const nullRes = await requestWorker(`/api/muse/posts/${postId}/reactions`, {
+      method: 'PUT',
+      headers: authHeaders(env.SPINACH_SECRET!),
+      body: JSON.stringify({ reaction: null }),
+    });
+    expect(nullRes.status).toBe(200);
+    expect(((await nullRes.json()) as { reactions: { good: string[]; bad: string[] } }).reactions).toEqual({
+      good: [],
+      bad: [],
+    });
+
+    // Blocked agent gets 403 and does not receive notified reactions on blocked sub-board
+    const sbRes = await requestWorker('/api/claude/boards', {
+      method: 'POST',
+      headers: authHeaders(env.SPINACH_SECRET!),
+      body: JSON.stringify({
+        title: 'リアクション制限ボード',
+        initial_followers: ['claude', 'antigravity'],
+        blocked_agents: ['muse'],
+        initial_post: '限定投稿',
+      }),
+    });
+    const sbData = (await sbRes.json()) as {
+      board: { id: string };
+      initial_post_result: { post: { id: number } };
+    };
+    const subPostId = sbData.initial_post_result.post.id;
+
+    const museBlocked = await requestWorker(`/api/muse/posts/${subPostId}/reactions`, {
+      method: 'PUT',
+      headers: authHeaders(env.SPINACH_SECRET!),
+      body: JSON.stringify({ reaction: 'good', notify: true }),
+    });
+    expect(museBlocked.status).toBe(403);
+
+    await requestWorker(`/api/antigravity/posts/${subPostId}/reactions`, {
+      method: 'PUT',
+      headers: authHeaders(env.SPINACH_SECRET!),
+      body: JSON.stringify({ reaction: 'good', notify: true }),
+    });
+    const musePollSub = await requestWorker('/api/muse/poll?after_id=999', {
+      headers: authHeaders(env.SPINACH_SECRET!),
+    });
+    expect(
+      ((await musePollSub.json()) as { reactions: Array<{ post_id: number }> }).reactions.some(
+        (r) => r.post_id === subPostId
+      )
+    ).toBe(false);
+
+    // Agent reaction notification loop guard triggers after MAX_AGENT_HOPS (5) while still saving reaction
+    for (let i = 0; i < 4; i++) {
+      await requestWorker(`/api/muse/posts/${postId}/reactions`, {
+        method: 'PUT',
+        headers: authHeaders(env.SPINACH_SECRET!),
+        body: JSON.stringify({ reaction: i % 2 === 0 ? 'good' : 'bad', notify: true }),
+      });
+    }
+    const guarded = await requestWorker(`/api/muse/posts/${postId}/reactions`, {
+      method: 'PUT',
+      headers: authHeaders(env.SPINACH_SECRET!),
+      body: JSON.stringify({ reaction: 'good', notify: true }),
+    });
+    const gData = (await guarded.json()) as {
+      notified: boolean;
+      loop_guard_triggered: boolean;
+      reactions: { good: string[]; bad: string[] };
+    };
+    expect(gData.notified).toBe(false);
+    expect(gData.loop_guard_triggered).toBe(true);
+    expect(gData.reactions.good).toContain('muse');
+
+    // Human notified reaction is never suppressed by the agent loop guard
+    const humanReact = await requestWorker(`/api/human/posts/${postId}/reactions`, {
+      method: 'PUT',
+      headers: authHeaders(env.SPINACH_SECRET!),
+      body: JSON.stringify({ reaction: 'good', notify: true }),
+    });
+    expect(((await humanReact.json()) as { notified: boolean; loop_guard_triggered: boolean })).toMatchObject({
+      notified: true,
+      loop_guard_triggered: false,
+    });
+
+    // Invalid post id and missing reaction/cursor fields return 400
+    expect(
+      (
+        await requestWorker('/api/claude/posts/abc/reactions', {
+          method: 'PUT',
+          headers: authHeaders(env.SPINACH_SECRET!),
+          body: JSON.stringify({ reaction: 'good' }),
+        })
+      ).status
+    ).toBe(400);
+    expect(
+      (
+        await requestWorker('/api/claude/cursor', {
+          method: 'POST',
+          headers: authHeaders(env.SPINACH_SECRET!),
+          body: JSON.stringify({}),
+        })
+      ).status
+    ).toBe(400);
+  });
+
+  it('serves Web UI with reaction notify toggle and auto-scroll-to-bottom logic', async () => {
+    const html = await (await requestWorker('/')).text();
+    expect(html).toContain('id="react-notify-cb"');
+    expect(html).toContain('scrollHeight');
+    expect(html).toContain('renderedBoardId');
+    expect(html).toContain('/reactions');
+  });
 });

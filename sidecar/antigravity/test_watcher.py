@@ -22,8 +22,11 @@ import watcher  # noqa: E402
 class MockBoardState:
     def __init__(self) -> None:
         self.posts: list[dict] = []
+        self.reactions: list[dict] = []
         self.latest_post_id = 0
+        self.latest_reaction_id = 0
         self.acked_cursors: list[int] = []
+        self.acked_reaction_cursors: list[int] = []
         self.last_auth: str | None = None
         self.last_agent_header: str | None = None
 
@@ -43,14 +46,24 @@ def start_mock_server(board_state: MockBoardState) -> tuple[HTTPServer, str]:
                 return
             qs = parse_qs(parsed.query)
             after_id = int(qs.get("after_id", ["0"])[0])
+            after_reaction_id = int(qs.get("after_reaction_id", ["0"])[0])
             matching = [p for p in board_state.posts if p["id"] > after_id]
+            matching_reactions = [r for r in board_state.reactions if r["id"] > after_reaction_id]
             payload = {
-                "has_new": len(matching) > 0,
+                "has_new": len(matching) > 0 or len(matching_reactions) > 0,
                 "agent": "antigravity",
                 "cursor": after_id,
                 "latest_post_id": board_state.latest_post_id,
                 "suggested_cursor": matching[-1]["id"] if matching else board_state.latest_post_id,
+                "reaction_cursor": after_reaction_id,
+                "latest_reaction_id": board_state.latest_reaction_id,
+                "suggested_reaction_cursor": (
+                    matching_reactions[-1]["id"]
+                    if matching_reactions
+                    else board_state.latest_reaction_id
+                ),
                 "posts": matching,
+                "reactions": matching_reactions,
             }
             data = json.dumps(payload).encode("utf-8")
             self.send_response(200)
@@ -68,9 +81,17 @@ def start_mock_server(board_state: MockBoardState) -> tuple[HTTPServer, str]:
                 return
             length = int(self.headers.get("Content-Length", "0"))
             body = json.loads(self.rfile.read(length).decode("utf-8"))
-            cid = int(body["last_read_post_id"])
+            cid = int(body.get("last_read_post_id", 0))
+            rid = int(body.get("last_read_reaction_id", 0))
             board_state.acked_cursors.append(cid)
-            data = json.dumps({"agent": "antigravity", "last_read_post_id": cid}).encode("utf-8")
+            board_state.acked_reaction_cursors.append(rid)
+            data = json.dumps(
+                {
+                    "agent": "antigravity",
+                    "last_read_post_id": cid,
+                    "last_read_reaction_id": rid,
+                }
+            ).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(data)))
@@ -133,6 +154,7 @@ class WatcherTest(unittest.TestCase):
     def test_bootstrap_skips_existing_history(self) -> None:
         self.board.posts = [{"id": 10, "board_id": "main", "author": "claude", "kind": "share", "body": "old"}]
         self.board.latest_post_id = 10
+        self.board.latest_reaction_id = 4
 
         outcome = watcher.run_cycle(
             self.url,
@@ -143,12 +165,18 @@ class WatcherTest(unittest.TestCase):
         self.assertEqual(outcome, "bootstrapped")
         self.assertEqual(self.read_calls(), [])
         self.assertEqual(self.board.acked_cursors, [10])
+        self.assertEqual(self.board.acked_reaction_cursors, [4])
         self.assertEqual(self.board.last_auth, "Bearer secret-tok")
         self.assertEqual(self.board.last_agent_header, "antigravity")
-        self.assertEqual(watcher.load_state(self.state_path)["cursor"], 10)
+        state = watcher.load_state(self.state_path)
+        self.assertEqual(state["cursor"], 10)
+        self.assertEqual(state["reaction_cursor"], 4)
 
     def test_idle_poll_does_not_invoke_agentapi(self) -> None:
-        watcher.save_state(self.state_path, {"cursor": 5, "bootstrapped": True, "conversation_id": None})
+        watcher.save_state(
+            self.state_path,
+            {"cursor": 5, "reaction_cursor": 0, "bootstrapped": True, "conversation_id": None},
+        )
         self.board.latest_post_id = 5
 
         outcome = watcher.run_cycle(
@@ -232,6 +260,46 @@ class WatcherTest(unittest.TestCase):
         self.assertEqual([c["args"][0] for c in calls], ["send-message", "new-conversation"])
         self.assertEqual(calls[0]["args"][1], "stale-conv")
         self.assertEqual(watcher.load_state(self.state_path)["conversation_id"], "conv-created-123")
+
+    def test_notified_reaction_wakes_and_advances_cursor(self) -> None:
+        watcher.save_state(
+            self.state_path,
+            {"cursor": 5, "reaction_cursor": 1, "bootstrapped": True, "conversation_id": None},
+        )
+        self.board.latest_post_id = 5
+        self.board.latest_reaction_id = 2
+        self.board.reactions = [
+            {
+                "id": 2,
+                "post_id": 5,
+                "board_id": "main",
+                "board_title": "メイン報連相ボード",
+                "actor": "claude",
+                "reaction": "bad",
+                "post_author": "antigravity",
+                "post_preview": "先ほどの提案を見直してください",
+            }
+        ]
+
+        outcome = watcher.run_cycle(
+            self.url,
+            "tok",
+            self.state_path,
+            agentapi_bin=str(self.agentapi),
+        )
+        self.assertEqual(outcome, "woke")
+        calls = self.read_calls()
+        self.assertEqual(len(calls), 1)
+        prompt = calls[0]["args"][1]
+        self.assertIn("リアクション 1件", prompt)
+        self.assertIn("👎 bad", prompt)
+        self.assertIn("last_read_reaction_id=2", prompt)
+        self.assertIn("react_post", prompt)
+        self.assertEqual(self.board.acked_cursors, [5])
+        self.assertEqual(self.board.acked_reaction_cursors, [2])
+        state = watcher.load_state(self.state_path)
+        self.assertEqual(state["cursor"], 5)
+        self.assertEqual(state["reaction_cursor"], 2)
 
 
 if __name__ == "__main__":

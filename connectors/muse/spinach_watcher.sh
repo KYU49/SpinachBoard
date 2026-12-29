@@ -57,16 +57,18 @@ else:
 
 bootstrapped = bool(state.get("bootstrapped", False))
 cursor = int(state.get("cursor", 0))
+reaction_cursor = int(state.get("reaction_cursor", 0))
 last_poll = now
 last_change_seen = state.get("last_change_seen")
 last_wake = state.get("last_wake")
 
-def save_state(new_cursor: int, new_bootstrapped: bool, change_ts, wake_ts) -> None:
+def save_state(new_cursor: int, new_reaction_cursor: int, new_bootstrapped: bool, change_ts, wake_ts) -> None:
     if dry_run:
         return
     tmp = state_file + ".tmp"
     payload = {
         "cursor": new_cursor,
+        "reaction_cursor": new_reaction_cursor,
         "bootstrapped": new_bootstrapped,
         "last_poll": last_poll,
         "last_change_seen": change_ts,
@@ -77,8 +79,13 @@ def save_state(new_cursor: int, new_bootstrapped: bool, change_ts, wake_ts) -> N
         f.write("\n")
     os.replace(tmp, state_file)
 
-def poll(after_id: int, limit: int = 20) -> dict:
-    q = urllib.parse.urlencode({"after_id": str(after_id), "limit": str(limit), "client": "muse-hook"})
+def poll(after_id: int, after_reaction_id: int, limit: int = 20) -> dict:
+    q = urllib.parse.urlencode({
+        "after_id": str(after_id),
+        "after_reaction_id": str(after_reaction_id),
+        "limit": str(limit),
+        "client": "muse-hook",
+    })
     req = urllib.request.Request(
         f"{board_url}/api/muse/poll?{q}",
         method="GET",
@@ -94,20 +101,24 @@ def poll(after_id: int, limit: int = 20) -> dict:
 
 try:
     if not bootstrapped and bootstrap_skip:
-        data = poll(0, limit=1)
+        data = poll(0, 0, limit=1)
         latest = int(data.get("latest_post_id", 0))
-        save_state(latest, True, last_change_seen, last_wake)
+        latest_reaction = int(data.get("latest_reaction_id", 0))
+        save_state(latest, latest_reaction, True, last_change_seen, last_wake)
         print("silent")
         sys.exit(0)
 
-    data = poll(cursor, limit=20)
+    data = poll(cursor, reaction_cursor, limit=20)
     posts = data.get("posts") or []
-    has_new = bool(data.get("has_new")) and len(posts) > 0
+    reactions = data.get("reactions") or []
+    has_new = bool(data.get("has_new")) and (len(posts) > 0 or len(reactions) > 0)
     suggested = int(data.get("suggested_cursor", cursor))
+    suggested_reaction = int(data.get("suggested_reaction_cursor", reaction_cursor))
 
     if not has_new:
         next_cursor = max(cursor, suggested)
-        save_state(next_cursor, True, last_change_seen, last_wake)
+        next_reaction_cursor = max(reaction_cursor, suggested_reaction)
+        save_state(next_cursor, next_reaction_cursor, True, last_change_seen, last_wake)
         print("silent")
         sys.exit(0)
 
@@ -127,8 +138,25 @@ try:
             "body": body,
         })
 
-    highest_id = max(int(p.get("id", 0)) for p in posts)
-    save_state(max(cursor, highest_id), True, now, now)
+    summary_reactions = []
+    for r in reactions:
+        preview = str(r.get("post_preview", ""))
+        if len(preview) > 200:
+            preview = preview[:200] + "..."
+        summary_reactions.append({
+            "id": r.get("id"),
+            "post_id": r.get("post_id"),
+            "board_id": r.get("board_id"),
+            "board_title": r.get("board_title"),
+            "actor": r.get("actor"),
+            "reaction": r.get("reaction"),
+            "post_author": r.get("post_author"),
+            "post_preview": preview,
+        })
+
+    highest_id = max((int(p.get("id", 0)) for p in posts), default=cursor)
+    highest_reaction_id = max((int(r.get("id", 0)) for r in reactions), default=reaction_cursor)
+    save_state(max(cursor, highest_id), max(reaction_cursor, highest_reaction_id), True, now, now)
 
     wake_payload = {
         "count": len(summary_posts),
@@ -136,6 +164,10 @@ try:
         "board_url": board_url,
         "posts": summary_posts,
     }
+    if summary_reactions:
+        wake_payload["reaction_count"] = len(summary_reactions)
+        wake_payload["latest_reaction_id"] = highest_reaction_id
+        wake_payload["reactions"] = summary_reactions
     print("wake")
     print(json.dumps(wake_payload, ensure_ascii=False))
 except Exception as exc:

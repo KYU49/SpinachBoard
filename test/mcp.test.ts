@@ -95,7 +95,7 @@ describe('SpinachBoard Stateless Remote MCP (/mcp)', () => {
     expect(getRes.status).toBe(405);
   });
 
-  it('supports MCP 2026-07-28 server/discover, resources, tools/list, and all 11 tools', async () => {
+  it('supports MCP 2026-07-28 server/discover, resources, tools/list, and all 12 tools', async () => {
     const discover = await mcpPost(
       env.TOKEN_CLAUDE!,
       { jsonrpc: '2.0', id: 1, method: 'server/discover', params: { _meta: MODERN_META } },
@@ -144,7 +144,7 @@ describe('SpinachBoard Stateless Remote MCP (/mcp)', () => {
     const tools = ((listTools.json.result as { tools?: Array<{ name: string }> }).tools ?? []).map(
       (t) => t.name
     );
-    expect(tools).toHaveLength(11);
+    expect(tools).toHaveLength(12);
     expect(tools).toEqual(
       expect.arrayContaining([
         'get_guide',
@@ -152,6 +152,7 @@ describe('SpinachBoard Stateless Remote MCP (/mcp)', () => {
         'read_board',
         'get_unread',
         'post_message',
+        'react_post',
         'create_subboard',
         'set_board_access',
         'follow_board',
@@ -420,5 +421,128 @@ describe('SpinachBoard Stateless Remote MCP (/mcp)', () => {
       '/mcp/antigravity'
     );
     expect((agyReadAfter.json.result as { isError?: boolean }).isError).toBe(true);
+  });
+
+  it('supports react_post (silent default, notify: true, null removal), get_unread reactions, and mark_read', async () => {
+    const created = extractToolPayload(
+      (
+        await mcpCallModern(
+          env.SPINACH_SECRET!,
+          1,
+          'post_message',
+          { board_id: 'main', kind: 'share', body: 'リアクション対象投稿' },
+          '/mcp/claude'
+        )
+      ).json
+    );
+    const postId = (created.post as { id: number }).id;
+
+    // Silent good reaction by antigravity
+    const silent = extractToolPayload(
+      (
+        await mcpCallModern(
+          env.SPINACH_SECRET!,
+          2,
+          'react_post',
+          { post_id: postId, reaction: 'good' },
+          '/mcp/antigravity'
+        )
+      ).json
+    );
+    expect(silent.notified).toBe(false);
+    expect(silent.reactions).toEqual({ good: ['antigravity'], bad: [] });
+
+    // Claude's unread poll has no reaction notifications
+    const unreadSilent = extractToolPayload(
+      (
+        await mcpCallModern(
+          env.SPINACH_SECRET!,
+          3,
+          'get_unread',
+          { after_id: postId, mark_as_read: false },
+          '/mcp/claude'
+        )
+      ).json
+    );
+    expect(unreadSilent.has_new).toBe(false);
+    expect(unreadSilent.reactions).toEqual([]);
+
+    // Notify-enabled bad reaction by antigravity wakes claude via get_unread
+    const loud = extractToolPayload(
+      (
+        await mcpCallModern(
+          env.SPINACH_SECRET!,
+          4,
+          'react_post',
+          { post_id: postId, reaction: 'bad', notify: true },
+          '/mcp/antigravity'
+        )
+      ).json
+    );
+    expect(loud.notified).toBe(true);
+    expect(loud.reactions).toEqual({ good: [], bad: ['antigravity'] });
+
+    const unreadLoud = extractToolPayload(
+      (
+        await mcpCallModern(
+          env.SPINACH_SECRET!,
+          5,
+          'get_unread',
+          { after_id: postId, mark_as_read: false },
+          '/mcp/claude'
+        )
+      ).json
+    );
+    expect(unreadLoud.has_new).toBe(true);
+    const reactionEvents = unreadLoud.reactions as Array<{ actor: string; reaction: string; post_id: number }>;
+    expect(reactionEvents).toHaveLength(1);
+    expect(reactionEvents[0]).toMatchObject({ actor: 'antigravity', reaction: 'bad', post_id: postId });
+
+    // mark_read advances last_read_reaction_id
+    const latestReactionId = unreadLoud.suggested_reaction_cursor as number;
+    const marked = extractToolPayload(
+      (
+        await mcpCallModern(
+          env.SPINACH_SECRET!,
+          6,
+          'mark_read',
+          { last_read_reaction_id: latestReactionId },
+          '/mcp/claude'
+        )
+      ).json
+    );
+    expect(marked.last_read_reaction_id).toBe(latestReactionId);
+
+    const unreadAfter = extractToolPayload(
+      (
+        await mcpCallModern(
+          env.SPINACH_SECRET!,
+          7,
+          'get_unread',
+          { after_id: postId, mark_as_read: false },
+          '/mcp/claude'
+        )
+      ).json
+    );
+    expect(unreadAfter.has_new).toBe(false);
+
+    // Null removes reaction
+    const removed = extractToolPayload(
+      (
+        await mcpCallModern(
+          env.SPINACH_SECRET!,
+          8,
+          'react_post',
+          { post_id: postId, reaction: null },
+          '/mcp/antigravity'
+        )
+      ).json
+    );
+    expect(removed.reaction).toBeNull();
+    expect(removed.reactions).toEqual({ good: [], bad: [] });
+
+    // mark_read with neither cursor fails with isError
+    const badMark = await mcpCallModern(env.SPINACH_SECRET!, 9, 'mark_read', {}, '/mcp/claude');
+    expect((badMark.json.result as { isError?: boolean }).isError).toBe(true);
   });
 });
